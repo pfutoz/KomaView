@@ -1,0 +1,172 @@
+#include "app/ui/ui_manager.h"
+#include "common/logger.h"
+#include "common/vfs_types.h"
+
+#include <imgui.h>
+#include <shellapi.h>
+
+namespace koma {
+
+void DrawSettingsOverlay(AppController& app, UiManager& ui) {
+    auto& s = app.Settings();
+    auto& v = app.ViewState();
+
+    ImGui::SetNextWindowSize(ImVec2(420.0f, 560.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("AI超解像・画質・パフォーマンス設定 (S)", &s.show_settings)) {
+        ImGui::End();
+        return;
+    }
+
+    // 1. Hardware Profile Presets
+    if (ImGui::CollapsingHeader("ハードウェア・プロファイル", ImGuiTreeNodeFlags_DefaultOpen)) {
+        ImGui::Text("描画GPU: %s (%llu MB VRAM)",
+                    WideToUtf8(app.Dx12()->ActiveAdapter().name).c_str(),
+                    app.Dx12()->ActiveAdapter().dedicated_vram_mb);
+        if (ImGui::Button("ハイエンドGPU (RTX 5070 12GB 向け)")) {
+            app.ApplyProfilePreset(GpuProfile::HighEnd);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("ノートPC / 内蔵GPU 向け")) {
+            app.ApplyProfilePreset(GpuProfile::LaptopEco);
+        }
+    }
+
+    // 2. DirectML AI Super-Resolution
+    if (ImGui::CollapsingHeader("DirectML AI超解像 (古いスキャン漫画向け)", ImGuiTreeNodeFlags_DefaultOpen)) {
+        bool changed = false;
+        if (ImGui::Checkbox("AI超解像を有効にする (U)", &s.upscale_enabled)) {
+            changed = true;
+        }
+        ImGui::SameLine();
+        ImGui::Checkbox("Before/After比較 (C)", &v.compare_enabled);
+
+        // GPU Adapter selector for DirectML
+        const auto& adapters = app.Dx12()->AllAdapters();
+        if (!adapters.empty()) {
+            std::string cur_gpu_label = "GPU未選択";
+            for (const auto& a : adapters) {
+                if (static_cast<int>(a.adapter_index) == s.upscale_gpu_index) {
+                    cur_gpu_label = "[" + std::to_string(a.adapter_index) + "] " + WideToUtf8(a.name) +
+                                    " (" + std::to_string(a.dedicated_vram_mb) + " MB)";
+                    break;
+                }
+            }
+            if (ImGui::BeginCombo("推論GPU (DirectML)", cur_gpu_label.c_str())) {
+                for (const auto& a : adapters) {
+                    std::string item = "[" + std::to_string(a.adapter_index) + "] " + WideToUtf8(a.name) +
+                                       " (" + std::to_string(a.dedicated_vram_mb) + " MB)";
+                    bool selected = (static_cast<int>(a.adapter_index) == s.upscale_gpu_index);
+                    if (ImGui::Selectable(item.c_str(), selected)) {
+                        s.upscale_gpu_index = static_cast<int>(a.adapter_index);
+                        changed = true;
+                    }
+                }
+                ImGui::EndCombo();
+            }
+        }
+
+        // Model selector
+        const auto& models = app.AvailableModels();
+        std::string cur_model_name = s.upscale_model_path.empty() ? "(モデル未選択)" : "";
+        for (const auto& m : models) {
+            if (m.path == s.upscale_model_path) {
+                cur_model_name = WideToUtf8(m.filename);
+                break;
+            }
+        }
+        if (ImGui::BeginCombo("ONNXモデル", cur_model_name.c_str())) {
+            for (const auto& m : models) {
+                std::string name = WideToUtf8(m.filename);
+                bool selected = (m.path == s.upscale_model_path);
+                if (ImGui::Selectable(name.c_str(), selected)) {
+                    s.upscale_model_path = m.path;
+                    changed = true;
+                }
+            }
+            ImGui::EndCombo();
+        }
+        if (ImGui::Button("モデル一覧を再スキャン")) {
+            app.RefreshModels();
+        }
+
+        const int tile_options[] = {256, 384, 512, 768};
+        int tile_idx = 2;
+        for (int i = 0; i < 4; ++i) {
+            if (static_cast<uint32_t>(tile_options[i]) == s.upscale_tile_size) tile_idx = i;
+        }
+        const char* tile_labels[] = {"256px (ノートPC/省VRAM)", "384px (バランス)", "512px (RTX 5070 推奨)", "768px (大容量VRAM)"};
+        if (ImGui::Combo("タイルサイズ", &tile_idx, tile_labels, 4)) {
+            s.upscale_tile_size = static_cast<uint32_t>(tile_options[tile_idx]);
+            changed = true;
+        }
+        if (ImGui::SliderInt("AI先読みページ数", &s.upscale_prefetch_pages, 0, 8)) {
+            changed = true;
+        }
+
+        if (changed) {
+            app.ApplyUpscalerSettings();
+        }
+    }
+
+    // 3. Aged Manga Scan Real-Time Shader Adjustments
+    if (ImGui::CollapsingHeader("古いスキャン漫画・リアルタイム画質補正", ImGuiTreeNodeFlags_DefaultOpen)) {
+        ImGui::SliderFloat("紙の黄ばみ除去", &s.color.deyellow, 0.0f, 1.0f, "%.2f");
+        ImGui::SliderFloat("黒レベル (墨の締まり)", &s.color.black_point, 0.0f, 0.35f, "%.2f");
+        ImGui::SliderFloat("白レベル (紙の白さ)", &s.color.white_point, 0.65f, 1.0f, "%.2f");
+        ImGui::SliderFloat("ガンマ", &s.color.gamma, 0.5f, 2.0f, "%.2f");
+        ImGui::SliderFloat("モノクロ化 (色ノイズ除去)", &s.color.grayscale, 0.0f, 1.0f, "%.2f");
+        ImGui::SliderFloat("シャープネス", &s.color.sharpness, 0.0f, 1.0f, "%.2f");
+
+        if (ImGui::Button("古本スキャン自動補正プリセット")) {
+            s.color.deyellow = 0.65f;
+            s.color.black_point = 0.06f;
+            s.color.white_point = 0.93f;
+            s.color.gamma = 1.05f;
+            s.color.grayscale = 0.0f;
+            s.color.sharpness = 0.20f;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("補正リセット")) {
+            s.color = ColorAdjustSettings{};
+        }
+    }
+
+    // 4. UI, Toolbar, Overlay & Startup Splash
+    if (ImGui::CollapsingHeader("UI・ツールバー・オーバーレイ・起動演出", ImGuiTreeNodeFlags_DefaultOpen)) {
+        ImGui::Checkbox("メニューバーを常に表示", &s.menu_always_visible);
+
+        int tb_pos = static_cast<int>(s.toolbar_pos);
+        const char* tb_labels[] = {"上部 (Top)", "下部 (Bottom)", "左側 (Left)", "右側 (Right)", "非表示 (Hidden)"};
+        if (ImGui::Combo("アイコンツールバー配置", &tb_pos, tb_labels, 5)) {
+            s.toolbar_pos = static_cast<ToolbarPosition>(tb_pos);
+        }
+        ImGui::Checkbox("ツールバーをホバー時のみ表示", &s.toolbar_auto_hide);
+
+        ImGui::Separator();
+        ImGui::Checkbox("ページ / ファイル名を常に小さく表示 (I)", &s.show_page_overlay);
+        int corner = static_cast<int>(s.page_overlay_corner);
+        const char* corner_labels[] = {"左下 (デフォルト)", "右下", "左上", "右上"};
+        if (ImGui::Combo("ページ / ファイル名表示位置", &corner, corner_labels, 4)) {
+            s.page_overlay_corner = static_cast<OverlayCorner>(corner);
+        }
+
+        ImGui::Separator();
+        ImGui::Checkbox("起動時スプラッシュ演出を有効にする", &s.show_splash);
+        ImGui::SameLine();
+        if (ImGui::Button("スプラッシュ再生テスト")) {
+            ui.StartSplash(WideToUtf8(app.Dx12()->ActiveAdapter().name), true);
+        }
+    }
+
+    // 5. Diagnostics & Logs
+    if (ImGui::CollapsingHeader("ログ・診断情報")) {
+        ImGui::TextWrapped("ログファイル: %s", WideToUtf8(Logger::GetLogFilePath()).c_str());
+        if (ImGui::Button("ログフォルダを開く")) {
+            ShellExecuteW(nullptr, L"open", Logger::GetLogDirectory().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        }
+    }
+
+    ImGui::End();
+}
+
+} // namespace koma

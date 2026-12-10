@@ -1,0 +1,28 @@
+# Build outputs
+build/
+out/
+dist/
+*.obj
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.dll
+*.exe
+
+# Downloaded external SDKs & ONNX models (fetched via scripts/setup_deps.ps1)
+third_party/
+models/*.onnx
+
+# Logs, crash dumps, and local settings
+logs/
+*.log
+*.dmp
+settings.json
+
+# IDE / OS
+.vs/
+.vscode/
+*.user
+Thumbs.db
+desktop.ini
