@@ -1,7 +1,8 @@
 # Build outputs
 build/
 out/
-dist/
+dist/*
+!dist/KomaView-Setup-x64.exe
 *.obj
 *.pdb
 *.ilk
@@ -9,6 +10,7 @@ dist/
 *.lib
 *.dll
 *.exe
+!dist/KomaView-Setup-x64.exe
 
 # Downloaded external SDKs & ONNX models (fetched via scripts/setup_deps.ps1)
 third_party/
