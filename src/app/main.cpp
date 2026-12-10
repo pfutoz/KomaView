@@ -359,16 +359,17 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     bool opened_from_cli = false;
+    std::error_code fs_ec;
     if (argv && argc >= 2) {
         std::wstring arg_path = argv[1];
-        if (std::filesystem::exists(arg_path)) {
+        if (std::filesystem::exists(arg_path, fs_ec)) {
             app.OpenPath(arg_path);
             opened_from_cli = true;
         }
     }
     if (argv) LocalFree(argv);
 
-    if (!opened_from_cli && !app.Settings().last_path.empty() && std::filesystem::exists(app.Settings().last_path)) {
+    if (!opened_from_cli && !app.Settings().last_path.empty() && std::filesystem::exists(app.Settings().last_path, fs_ec)) {
         app.OpenPath(app.Settings().last_path, app.Settings().last_page);
     }
 

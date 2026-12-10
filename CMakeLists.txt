@@ -6,7 +6,8 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 if(MSVC)
-    add_compile_options(/utf-8 /W4 /EHsc /permissive- /Zc:__cplusplus)
+    add_compile_options(/utf-8 /W4 /EHsc /permissive- /Zc:__cplusplus /Zi)
+    add_link_options(/DEBUG)
     add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS)
 endif()
 
