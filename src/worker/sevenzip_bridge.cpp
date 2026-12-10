@@ -1,4 +1,5 @@
 #include "worker/sevenzip_bridge.h"
+#include "worker/pdf_renderer.h"
 #include "common/natural_sort.h"
 
 #include <algorithm>
@@ -462,6 +463,13 @@ bool SevenZipBridge::IndexRoot(const std::wstring& root_path, std::vector<PageEn
             // When opening a single image, index its parent directory so user can browse siblings seamlessly
             auto parent = p.parent_path().wstring();
             IndexDirectory(parent, out_pages);
+        } else if (IsPdfExtension(ext)) {
+            if (!pdf_ || !pdf_->IsInitialized()) {
+                out_error = "PDFium (pdfium.dll) is not loaded";
+                return false;
+            }
+            int count = pdf_->GetPageCountFromFile(root_path);
+            AppendPdfPages(root_path, count, 1, out_pages);
         } else if (IsArchiveExtension(ext)) {
             if (!IsInitialized()) {
                 out_error = "7z.dll is not loaded";
@@ -482,6 +490,21 @@ bool SevenZipBridge::IndexRoot(const std::wstring& root_path, std::vector<PageEn
         out_pages[i].index = static_cast<int>(i);
     }
     return true;
+}
+
+void SevenZipBridge::AppendPdfPages(const std::wstring& pdf_vpath, int page_count, int depth, std::vector<PageEntry>& out_pages) {
+    if (page_count <= 0) return;
+    for (int p = 0; p < page_count; ++p) {
+        wchar_t num_buf[16]{};
+        swprintf_s(num_buf, L"%04d", p + 1);
+        PageEntry pe;
+        pe.virtual_path = pdf_vpath + L"#pdf=" + num_buf;
+        pe.display_name = std::wstring(L"Page ") + num_buf;
+        pe.container_path = pdf_vpath;
+        pe.file_size = 0;
+        pe.depth = depth;
+        out_pages.push_back(std::move(pe));
+    }
 }
 
 bool SevenZipBridge::IndexDirectory(const std::wstring& dir_path, std::vector<PageEntry>& out_pages) {
@@ -508,6 +531,9 @@ bool SevenZipBridge::IndexDirectory(const std::wstring& dir_path, std::vector<Pa
                 pe.file_size = entry.file_size(ec);
                 pe.depth = 0;
                 out_pages.push_back(std::move(pe));
+            } else if (IsPdfExtension(ext) && pdf_ && pdf_->IsInitialized()) {
+                int count = pdf_->GetPageCountFromFile(full);
+                AppendPdfPages(full, count, 1, out_pages);
             } else if (IsArchiveExtension(ext) && IsInitialized()) {
                 IndexArchiveFromFile(full, full, 1, out_pages);
             }
@@ -578,13 +604,14 @@ bool SevenZipBridge::IndexArchiveFromFile(const std::wstring& file_path, const s
             pe.file_size = sz;
             pe.depth = depth;
             out_pages.push_back(std::move(pe));
-        } else if (IsArchiveExtension(item_ext) && depth < kMaxNestDepth && sz <= kMaxInMemoryArchiveBytes) {
+        } else if ((IsArchiveExtension(item_ext) || (IsPdfExtension(item_ext) && pdf_ && pdf_->IsInitialized())) &&
+                   depth < kMaxNestDepth && sz <= kMaxInMemoryArchiveBytes) {
             nested_indices.push_back(i);
             nested_paths[i] = internal_path;
         }
     }
 
-    // Extract and recursively index nested archives in a single pass
+    // Extract and recursively index nested archives & nested PDFs in a single pass
     if (!nested_indices.empty()) {
         std::sort(nested_indices.begin(), nested_indices.end());
         std::unordered_map<UINT32, std::vector<uint8_t>> extracted;
@@ -598,7 +625,13 @@ bool SevenZipBridge::IndexArchiveFromFile(const std::wstring& file_path, const s
             auto& bytes = extracted[idx];
             if (!bytes.empty()) {
                 std::wstring child_prefix = virtual_prefix + L"|" + nested_paths[idx];
-                IndexArchiveFromMemory(bytes, GetExtensionLower(nested_paths[idx]), child_prefix, depth + 1, out_pages);
+                auto child_ext = GetExtensionLower(nested_paths[idx]);
+                if (IsPdfExtension(child_ext) && pdf_ && pdf_->IsInitialized()) {
+                    int count = pdf_->GetPageCountFromMemory(bytes.data(), bytes.size());
+                    AppendPdfPages(child_prefix, count, depth + 1, out_pages);
+                } else {
+                    IndexArchiveFromMemory(bytes, child_ext, child_prefix, depth + 1, out_pages);
+                }
             }
         }
     }
@@ -662,7 +695,8 @@ bool SevenZipBridge::IndexArchiveFromMemory(const std::vector<uint8_t>& archive_
             pe.file_size = sz;
             pe.depth = depth;
             out_pages.push_back(std::move(pe));
-        } else if (IsArchiveExtension(item_ext) && depth < kMaxNestDepth && sz <= kMaxInMemoryArchiveBytes) {
+        } else if ((IsArchiveExtension(item_ext) || (IsPdfExtension(item_ext) && pdf_ && pdf_->IsInitialized())) &&
+                   depth < kMaxNestDepth && sz <= kMaxInMemoryArchiveBytes) {
             nested_indices.push_back(i);
             nested_paths[i] = internal_path;
         }
@@ -681,7 +715,13 @@ bool SevenZipBridge::IndexArchiveFromMemory(const std::vector<uint8_t>& archive_
             auto& bytes = extracted[idx];
             if (!bytes.empty()) {
                 std::wstring child_prefix = virtual_prefix + L"|" + nested_paths[idx];
-                IndexArchiveFromMemory(bytes, GetExtensionLower(nested_paths[idx]), child_prefix, depth + 1, out_pages);
+                auto child_ext = GetExtensionLower(nested_paths[idx]);
+                if (IsPdfExtension(child_ext) && pdf_ && pdf_->IsInitialized()) {
+                    int count = pdf_->GetPageCountFromMemory(bytes.data(), bytes.size());
+                    AppendPdfPages(child_prefix, count, depth + 1, out_pages);
+                } else {
+                    IndexArchiveFromMemory(bytes, child_ext, child_prefix, depth + 1, out_pages);
+                }
             }
         }
     }

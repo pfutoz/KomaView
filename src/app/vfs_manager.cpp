@@ -46,6 +46,16 @@ bool VfsManager::IsWorkerAlive() const {
     return GetExitCodeProcess(worker_proc_, &code) && code == STILL_ACTIVE;
 }
 
+void VfsManager::SetLoggingEnabled(bool enabled) {
+    logging_enabled_.store(enabled, std::memory_order_release);
+    std::lock_guard<std::mutex> lock(ipc_mutex_);
+    if (pipe_ != INVALID_HANDLE_VALUE && IsWorkerAlive()) {
+        json req = {{"cmd", "SET_LOGGING"}, {"enabled", enabled}};
+        std::string resp;
+        SendCommandLocked(req.dump(), resp);
+    }
+}
+
 bool VfsManager::EnsureWorkerLocked() {
     if (pipe_ != INVALID_HANDLE_VALUE && IsWorkerAlive()) {
         return true;
@@ -80,6 +90,9 @@ bool VfsManager::EnsureWorkerLocked() {
     GetModuleFileNameW(nullptr, exe_path, MAX_PATH);
     std::wstring worker_exe = (std::filesystem::path(exe_path).parent_path() / L"KomaWorker.exe").wstring();
     std::wstring cmd_line = L"\"" + worker_exe + L"\" --pipe \"" + pipe_name + L"\"";
+    if (logging_enabled_.load(std::memory_order_acquire)) {
+        cmd_line += L" --log";
+    }
 
     STARTUPINFOW si{};
     si.cb = sizeof(si);

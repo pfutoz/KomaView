@@ -1,5 +1,6 @@
 #include "app/app_controller.h"
 #include "common/logger.h"
+#include "common/natural_sort.h"
 
 #include <algorithm>
 #include <commdlg.h>
@@ -60,6 +61,8 @@ bool AppController::Initialize(Dx12Context* dx12) {
     ApplyProfilePreset(detected);
 
     LoadSettings();
+    history_.Load();
+    ApplyLoggingSetting();
     ApplyUpscalerSettings();
 
     prefetch_.Start();
@@ -151,6 +154,11 @@ void AppController::ApplyUpscalerSettings() {
 }
 
 bool AppController::OpenPath(const std::wstring& path, int initial_page) {
+    // Flush current container's reading position before switching
+    if (!active_history_key_.empty() && vfs_.PageCount() > 0) {
+        history_.UpdatePage(active_history_key_, current_page_, vfs_.PageCount());
+    }
+
     std::string err;
     if (!vfs_.OpenPath(path, err)) {
         SetToast("読み込み失敗: " + err);
@@ -171,10 +179,20 @@ bool AppController::OpenPath(const std::wstring& path, int initial_page) {
         return false;
     }
 
-    // If a single image file was opened, jump directly to it inside its parent directory
-    int target_page = std::clamp(initial_page, 0, total - 1);
     std::error_code ec;
-    if (initial_page == 0 && std::filesystem::is_regular_file(path, ec) && IsImageExtension(GetExtensionLower(path))) {
+    const bool is_dir = std::filesystem::is_directory(path, ec);
+    const bool is_single_img = !is_dir && std::filesystem::is_regular_file(path, ec) &&
+                               IsImageExtension(GetExtensionLower(path));
+
+    // History key is the parent folder when opening a loose image file, otherwise the opened path itself
+    std::wstring history_key = is_single_img ? std::filesystem::path(path).parent_path().wstring() : path;
+    bool history_is_folder = is_dir || is_single_img;
+
+    int target_page = 0;
+    bool resumed = false;
+    if (initial_page >= 0) {
+        target_page = std::clamp(initial_page, 0, total - 1);
+    } else if (is_single_img) {
         const auto& pages = vfs_.Pages();
         for (int i = 0; i < total; ++i) {
             if (_wcsicmp(pages[i].virtual_path.c_str(), path.c_str()) == 0) {
@@ -182,13 +200,33 @@ bool AppController::OpenPath(const std::wstring& path, int initial_page) {
                 break;
             }
         }
+    } else if (settings_.remember_page_per_file) {
+        if (auto saved = history_.GetSavedPage(history_key)) {
+            target_page = std::clamp(*saved, 0, total - 1);
+            resumed = (target_page > 0);
+        }
     }
 
+    active_history_key_ = history_key;
     settings_.last_path = path;
     last_direction_ = 1;
+    history_.RecordOpen(history_key, history_is_folder, total, target_page);
+    history_.Save();
+
     JumpToPage(target_page);
-    SetToast("");
+    if (resumed) {
+        char buf[128]{};
+        snprintf(buf, sizeof(buf), "前回の続きから再開 (%d / %d)", target_page + 1, total);
+        SetToast(buf, 2.2f);
+    } else {
+        SetToast("");
+    }
     return true;
+}
+
+void AppController::ApplyLoggingSetting() {
+    Logger::SetEnabled(settings_.enable_logging);
+    vfs_.SetLoggingEnabled(settings_.enable_logging);
 }
 
 void AppController::OpenFileDialog(HWND hwnd) {
@@ -196,7 +234,7 @@ void AppController::OpenFileDialog(HWND hwnd) {
     OPENFILENAMEW ofn{};
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = hwnd;
-    ofn.lpstrFilter = L"アーカイブ / 画像\0*.zip;*.cbz;*.rar;*.cbr;*.7z;*.cb7;*.tar;*.jpg;*.jpeg;*.png;*.webp;*.bmp;*.avif\0すべてのファイル\0*.*\0";
+    ofn.lpstrFilter = L"アーカイブ / PDF / 画像\0*.zip;*.cbz;*.rar;*.cbr;*.7z;*.cb7;*.tar;*.pdf;*.jpg;*.jpeg;*.png;*.webp;*.bmp;*.avif\0すべてのファイル\0*.*\0";
     ofn.lpstrFile = file_buf;
     ofn.nMaxFile = static_cast<DWORD>(std::size(file_buf));
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
@@ -258,7 +296,14 @@ void AppController::NextPage() {
     ComputeSpreadPair();
     int step = (secondary_page_ >= 0) ? 2 : 1;
     last_direction_ = 1;
-    JumpToPage(std::clamp(current_page_ + step, 0, total - 1));
+    if (current_page_ + step >= total) {
+        if (settings_.auto_next_folder && OpenAdjacentContainer(+1)) {
+            return;
+        }
+        JumpToPage(total - 1);
+        return;
+    }
+    JumpToPage(current_page_ + step);
 }
 
 void AppController::PrevPage() {
@@ -269,7 +314,101 @@ void AppController::PrevPage() {
         step = 1;
     }
     last_direction_ = -1;
-    JumpToPage(std::clamp(current_page_ - step, 0, total - 1));
+    if (current_page_ == 0) {
+        if (settings_.auto_next_folder && OpenAdjacentContainer(-1)) {
+            return;
+        }
+        return;
+    }
+    JumpToPage((std::max)(0, current_page_ - step));
+}
+
+bool AppController::OpenAdjacentContainer(int delta) {
+    if (delta == 0 || vfs_.CurrentRootPath().empty()) return false;
+
+    std::error_code ec;
+    std::filesystem::path cur_path(vfs_.CurrentRootPath());
+    // If the user opened a single image, treat its parent folder as the current container
+    if (std::filesystem::is_regular_file(cur_path, ec) && IsImageExtension(GetExtensionLower(cur_path.wstring()))) {
+        cur_path = cur_path.parent_path();
+    }
+    std::filesystem::path parent_dir = cur_path.parent_path();
+    if (parent_dir.empty() || parent_dir == cur_path || !std::filesystem::exists(parent_dir, ec)) {
+        return false;
+    }
+
+    // Collect sibling folders, archives, and PDFs in Explorer natural order
+    std::vector<std::filesystem::path> siblings;
+    for (const auto& entry : std::filesystem::directory_iterator(
+             parent_dir, std::filesystem::directory_options::skip_permission_denied, ec)) {
+        if (entry.is_directory(ec)) {
+            siblings.push_back(entry.path());
+        } else if (entry.is_regular_file(ec)) {
+            auto ext = GetExtensionLower(entry.path().wstring());
+            if (IsArchiveExtension(ext) || IsPdfExtension(ext)) {
+                siblings.push_back(entry.path());
+            }
+        }
+    }
+    if (siblings.size() <= 1) return false;
+
+    std::sort(siblings.begin(), siblings.end(), [](const std::filesystem::path& a, const std::filesystem::path& b) {
+        return LessNatural(a.filename().wstring(), b.filename().wstring());
+    });
+
+    int cur_idx = -1;
+    std::wstring cur_name = cur_path.filename().wstring();
+    for (size_t i = 0; i < siblings.size(); ++i) {
+        if (_wcsicmp(siblings[i].filename().wstring().c_str(), cur_name.c_str()) == 0) {
+            cur_idx = static_cast<int>(i);
+            break;
+        }
+    }
+    if (cur_idx < 0) return false;
+
+    std::wstring saved_root = vfs_.CurrentRootPath();
+    int step = (delta > 0) ? 1 : -1;
+    for (int idx = cur_idx + step; idx >= 0 && idx < static_cast<int>(siblings.size()); idx += step) {
+        std::wstring next_path = siblings[idx].wstring();
+        // Open and verify it contains at least 1 readable page; skip empty folders automatically
+        std::string err;
+        if (vfs_.OpenPath(next_path, err) && vfs_.PageCount() > 0) {
+            prefetch_.Reset();
+            upscaler_.Reset();
+            orig_vram_cache_.Clear();
+            up_vram_cache_.Clear();
+            thumb_vram_cache_.Clear();
+
+            settings_.last_path = next_path;
+            active_history_key_ = next_path;
+            bool next_is_dir = std::filesystem::is_directory(siblings[idx], ec);
+            int start_page = (step > 0) ? 0 : (vfs_.PageCount() - 1);
+            if (step > 0 && settings_.remember_page_per_file) {
+                if (auto saved = history_.GetSavedPage(next_path)) {
+                    start_page = std::clamp(*saved, 0, vfs_.PageCount() - 1);
+                }
+            }
+            history_.RecordOpen(next_path, next_is_dir, vfs_.PageCount(), start_page);
+            history_.Save();
+
+            last_direction_ = step;
+            JumpToPage(start_page);
+
+            std::string label = (step > 0 ? "次のフォルダ/書庫へ移動: " : "前のフォルダ/書庫へ移動: ") +
+                                WideToUtf8(siblings[idx].filename().wstring());
+            SetToast(label, 2.4f);
+            KOMA_LOG_INFO("APP", "Moved to adjacent container: %s", WideToUtf8(next_path).c_str());
+            return true;
+        }
+    }
+
+    // Restore original root if no valid sibling was found
+    if (vfs_.CurrentRootPath() != saved_root) {
+        std::string restore_err;
+        vfs_.OpenPath(saved_root, restore_err);
+    }
+    SetToast(step > 0 ? "最後のフォルダ/書庫です" : "最初のフォルダ/書庫です", 1.8f);
+    return false;
 }
 
 void AppController::JumpToPage(int page_index) {
@@ -277,6 +416,9 @@ void AppController::JumpToPage(int page_index) {
     if (total <= 0) return;
     current_page_ = std::clamp(page_index, 0, total - 1);
     settings_.last_page = current_page_;
+    if (!active_history_key_.empty()) {
+        history_.UpdatePage(active_history_key_, current_page_, total);
+    }
     ResetZoom();
     ComputeSpreadPair();
     prefetch_.UpdateFocus(current_page_, last_direction_);
@@ -399,8 +541,21 @@ void AppController::UpdateAndRenderPages(const ScreenRect& content_rect) {
     }
 }
 
-void AppController::SetToast(const std::string& msg) {
+void AppController::SetToast(const std::string& msg, float duration_sec) {
     toast_msg_ = msg;
+    toast_timer_ = msg.empty() ? 0.0f : duration_sec;
+}
+
+bool AppController::LoadSavedLoggingFlag() {
+    try {
+        std::filesystem::path p(GetSettingsFilePath());
+        if (!std::filesystem::exists(p)) return false;
+        std::ifstream ifs(p);
+        auto j = json::parse(ifs);
+        return j.value("enable_logging", false);
+    } catch (...) {
+        return false;
+    }
 }
 
 std::wstring AppController::GetSettingsFilePath() {
@@ -487,6 +642,9 @@ void AppController::SaveSettings() {
         j["show_page_overlay"] = settings_.show_page_overlay;
         j["page_overlay_corner"] = static_cast<int>(settings_.page_overlay_corner);
         j["show_splash"] = settings_.show_splash;
+        j["auto_next_folder"] = settings_.auto_next_folder;
+        j["remember_page_per_file"] = settings_.remember_page_per_file;
+        j["enable_logging"] = settings_.enable_logging;
         j["has_window_pos"] = settings_.has_window_pos;
         j["win_x"] = settings_.win_x;
         j["win_y"] = settings_.win_y;
@@ -512,6 +670,7 @@ void AppController::SaveSettings() {
         std::string dump = j.dump(2);
         std::ofstream ofs(std::filesystem::path(SettingsFilePath()), std::ios::binary);
         ofs.write(dump.data(), static_cast<std::streamsize>(dump.size()));
+        history_.Save();
     } catch (const std::exception& e) {
         KOMA_LOG_WARN("APP", "Failed to save settings: %s", e.what());
     }
@@ -535,6 +694,9 @@ void AppController::LoadSettings() {
         settings_.show_page_overlay = j.value("show_page_overlay", settings_.show_page_overlay);
         settings_.page_overlay_corner = static_cast<OverlayCorner>(j.value("page_overlay_corner", static_cast<int>(settings_.page_overlay_corner)));
         settings_.show_splash = j.value("show_splash", settings_.show_splash);
+        settings_.auto_next_folder = j.value("auto_next_folder", settings_.auto_next_folder);
+        settings_.remember_page_per_file = j.value("remember_page_per_file", settings_.remember_page_per_file);
+        settings_.enable_logging = j.value("enable_logging", settings_.enable_logging);
         settings_.has_window_pos = j.value("has_window_pos", settings_.has_window_pos);
         settings_.win_x = j.value("win_x", settings_.win_x);
         settings_.win_y = j.value("win_y", settings_.win_y);

@@ -20,6 +20,7 @@ public:
     bool StartWorker();
     void StopWorker();
     bool IsWorkerAlive() const;
+    void SetLoggingEnabled(bool enabled);
 
     // Indexes a folder, image, or (nested) archive into natural-sorted pages and sidebar tree.
     bool OpenPath(const std::wstring& path, std::string& out_error);
@@ -43,6 +44,7 @@ private:
     HANDLE worker_proc_ = nullptr;
     std::atomic<int> restart_count_{0};
     std::atomic<uint64_t> pipe_seq_{1};
+    std::atomic<bool> logging_enabled_{false};
 
     mutable std::mutex data_mutex_;
     std::wstring current_root_;

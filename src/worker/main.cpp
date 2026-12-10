@@ -2,11 +2,11 @@
 #include "common/logger.h"
 #include "common/vfs_types.h"
 #include "worker/image_decoder.h"
+#include "worker/pdf_renderer.h"
 #include "worker/sevenzip_bridge.h"
 
 #include <atomic>
 #include <cstring>
-#include <iostream>
 #include <nlohmann/json.hpp>
 #include <string>
 #include <windows.h>
@@ -16,8 +16,35 @@ using json = nlohmann::json;
 namespace {
 
 bool DecodeRequestImpl(koma::SevenZipBridge& bridge, koma::ImageDecoder& decoder,
-                       const std::wstring& virtual_path, uint32_t max_dim,
+                       koma::PdfRenderer& pdf, const std::wstring& virtual_path, uint32_t max_dim,
                        koma::DecodedImage& out_img, std::string& out_error) {
+    // Check if virtual_path targets a PDF page: "<base_pdf>#pdf=<1-based page>"
+    const std::wstring marker = L"#pdf=";
+    size_t pdf_pos = virtual_path.rfind(marker);
+    if (pdf_pos != std::wstring::npos) {
+        std::wstring base_pdf = virtual_path.substr(0, pdf_pos);
+        int page_one_based = _wtoi(virtual_path.substr(pdf_pos + marker.size()).c_str());
+        int page_index = page_one_based - 1;
+        if (page_index < 0) {
+            out_error = "Invalid PDF page number";
+            return false;
+        }
+        if (base_pdf.find(L'|') == std::wstring::npos) {
+            out_img = pdf.RenderPageFromFile(base_pdf, page_index, max_dim);
+        } else {
+            std::vector<uint8_t> pdf_bytes;
+            if (!bridge.ReadVirtualFile(base_pdf, pdf_bytes, out_error)) {
+                return false;
+            }
+            out_img = pdf.RenderPageFromMemory(base_pdf, pdf_bytes, page_index, max_dim);
+        }
+        if (!out_img.Valid()) {
+            out_error = out_img.error.empty() ? "PDF render failed" : out_img.error;
+            return false;
+        }
+        return true;
+    }
+
     std::vector<uint8_t> raw;
     if (!bridge.ReadVirtualFile(virtual_path, raw, out_error)) {
         return false;
@@ -30,12 +57,12 @@ bool DecodeRequestImpl(koma::SevenZipBridge& bridge, koma::ImageDecoder& decoder
     return true;
 }
 
-// SEH-protected decode helper so corrupt archives/images never bring down the viewer.
+// SEH-protected decode helper so corrupt archives/PDFs/images never bring down the viewer.
 bool SafeDecodeRequest(koma::SevenZipBridge& bridge, koma::ImageDecoder& decoder,
-                       const std::wstring& virtual_path, uint32_t max_dim,
+                       koma::PdfRenderer& pdf, const std::wstring& virtual_path, uint32_t max_dim,
                        koma::DecodedImage& out_img, std::string& out_error) {
     __try {
-        return DecodeRequestImpl(bridge, decoder, virtual_path, max_dim, out_img, out_error);
+        return DecodeRequestImpl(bridge, decoder, pdf, virtual_path, max_dim, out_img, out_error);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         out_error = "Worker caught SEH hardware exception while decoding corrupt file";
         return false;
@@ -47,7 +74,7 @@ bool SafeIndexRequest(koma::SevenZipBridge& bridge, const std::wstring& root_pat
     __try {
         return bridge.IndexRoot(root_path, out_pages, out_error);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
-        out_error = "Worker caught SEH hardware exception while indexing archive";
+        out_error = "Worker caught SEH hardware exception while indexing archive/PDF";
         return false;
     }
 }
@@ -55,21 +82,25 @@ bool SafeIndexRequest(koma::SevenZipBridge& bridge, const std::wstring& root_pat
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
-    koma::Logger::Initialize(L"KomaWorker");
-    KOMA_LOG_INFO("WORKER", "KomaWorker starting...");
-
     std::wstring pipe_name;
-    for (int i = 1; i + 1 < argc; ++i) {
-        if (std::wstring(argv[i]) == L"--pipe") {
-            pipe_name = argv[i + 1];
+    bool enable_log = false;
+    for (int i = 1; i < argc; ++i) {
+        std::wstring arg = argv[i];
+        if (arg == L"--pipe" && i + 1 < argc) {
+            pipe_name = argv[++i];
+        } else if (arg == L"--log") {
+            enable_log = true;
         }
     }
+
+    koma::Logger::Initialize(L"KomaWorker", enable_log);
+    KOMA_LOG_INFO("WORKER", "KomaWorker starting...");
+
     if (pipe_name.empty()) {
         KOMA_LOG_ERROR("WORKER", "Missing --pipe argument");
         return 1;
     }
 
-    // Connect to parent's Named Pipe
     HANDLE pipe = INVALID_HANDLE_VALUE;
     for (int attempt = 0; attempt < 50; ++attempt) {
         pipe = CreateFileW(pipe_name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
@@ -82,13 +113,16 @@ int wmain(int argc, wchar_t** argv) {
         return 2;
     }
 
+    koma::PdfRenderer pdf_renderer;
+    bool pdf_ok = pdf_renderer.Initialize();
+
     koma::SevenZipBridge bridge;
     bool sz_ok = bridge.Initialize();
-    KOMA_LOG_INFO("WORKER", "Connected to pipe. 7z.dll initialized=%d", sz_ok ? 1 : 0);
+    bridge.SetPdfRenderer(&pdf_renderer);
+
+    KOMA_LOG_INFO("WORKER", "Connected to pipe. 7z.dll=%d, pdfium.dll=%d", sz_ok ? 1 : 0, pdf_ok ? 1 : 0);
     koma::ImageDecoder decoder;
 
-    // Keep the most recent shared memory mapping alive until the next DECODE request
-    // so the main process has plenty of time to read it.
     koma::ipc::SharedMemoryBuffer active_shm;
     std::atomic<uint64_t> shm_seq{1};
     DWORD pid = GetCurrentProcessId();
@@ -103,12 +137,18 @@ int wmain(int argc, wchar_t** argv) {
             if (cmd == "PING") {
                 resp["ok"] = true;
                 resp["sevenzip"] = bridge.IsInitialized();
+                resp["pdfium"] = pdf_renderer.IsInitialized();
+            } else if (cmd == "SET_LOGGING") {
+                bool on = req.value("enabled", false);
+                koma::Logger::SetEnabled(on);
+                resp["ok"] = true;
             } else if (cmd == "SHUTDOWN") {
                 resp["ok"] = true;
                 koma::ipc::WriteMessage(pipe, resp.dump());
                 break;
             } else if (cmd == "CLEAR_CACHE") {
                 bridge.ClearCache();
+                pdf_renderer.ClearCache();
                 resp["ok"] = true;
             } else if (cmd == "INDEX") {
                 std::wstring root = koma::Utf8ToWide(req.value("path", ""));
@@ -137,7 +177,7 @@ int wmain(int argc, wchar_t** argv) {
                 uint32_t max_dim = req.value("max_dim", 0u);
                 koma::DecodedImage img;
                 std::string err;
-                bool ok = SafeDecodeRequest(bridge, decoder, vpath, max_dim, img, err);
+                bool ok = SafeDecodeRequest(bridge, decoder, pdf_renderer, vpath, max_dim, img, err);
                 if (!ok) {
                     resp["ok"] = false;
                     resp["error"] = err;
@@ -172,5 +212,6 @@ int wmain(int argc, wchar_t** argv) {
 
     active_shm.Close();
     CloseHandle(pipe);
+    koma::Logger::Shutdown();
     return 0;
 }

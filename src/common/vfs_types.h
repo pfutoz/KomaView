@@ -67,6 +67,10 @@ inline bool IsArchiveExtension(const std::wstring& ext_lower) {
     return false;
 }
 
+inline bool IsPdfExtension(const std::wstring& ext_lower) {
+    return ext_lower == L".pdf";
+}
+
 // Virtual path uses '|' to delimit nested archive layers:
 // e.g. "D:\Manga\Series.zip|Vol01.rar|Chapter01\001.jpg"
 struct PageEntry {

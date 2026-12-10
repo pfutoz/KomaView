@@ -2,7 +2,7 @@
 ; Generates KomaView-Setup-x64.exe for easy deployment to main PC, sub-PCs, and laptops.
 
 #define MyAppName "KomaView"
-#define MyAppVersion "1.1.0"
+#define MyAppVersion "1.2.1"
 #define MyAppPublisher "KomaView"
 #define MyAppExeName "KomaView.exe"
 
@@ -18,6 +18,7 @@ PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 OutputDir=..\dist
 OutputBaseFilename=KomaView-Setup-x64
+SetupIconFile=..\assets\komaview.ico
 Compression=lzma2/normal
 SolidCompression=yes
 WizardStyle=modern
@@ -31,7 +32,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
-Name: "contextmenu"; Description: "エクスプローラーの右クリックメニューに「KomaView で開く」を追加（フォルダ・ZIP/RAR/7z/CBZ/CBR）"; GroupDescription: "シェル統合"
+Name: "contextmenu"; Description: "エクスプローラーの右クリックメニューに「KomaView で開く」を追加（フォルダ・PDF・ZIP/RAR/7z/CBZ/CBR）"; GroupDescription: "シェル統合"
 
 [Files]
 Source: "..\dist\KomaView-portable\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -65,6 +66,9 @@ Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.cbr\shell\OpenWithK
 
 Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.cb7\shell\OpenWithKomaView"; ValueType: string; ValueName: ""; ValueData: "KomaView で開く"; Tasks: contextmenu; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.cb7\shell\OpenWithKomaView\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: contextmenu
+
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.pdf\shell\OpenWithKomaView"; ValueType: string; ValueName: ""; ValueData: "KomaView で開く"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.pdf\shell\OpenWithKomaView\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: contextmenu
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent

@@ -168,12 +168,24 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
                         else st->app->NextPage();
                         break;
                     case VK_SPACE:
-                    case VK_NEXT:
                         st->app->NextPage();
                         break;
+                    case VK_NEXT:
+                        if (ctrl) st->app->OpenAdjacentContainer(+1);
+                        else st->app->NextPage();
+                        break;
                     case VK_BACK:
-                    case VK_PRIOR:
                         st->app->PrevPage();
+                        break;
+                    case VK_PRIOR:
+                        if (ctrl) st->app->OpenAdjacentContainer(-1);
+                        else st->app->PrevPage();
+                        break;
+                    case VK_OEM_6: // ']'
+                        st->app->OpenAdjacentContainer(+1);
+                        break;
+                    case VK_OEM_4: // '['
+                        st->app->OpenAdjacentContainer(-1);
                         break;
                     case VK_HOME:
                         st->app->JumpToPage(0);
@@ -269,7 +281,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
 
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    koma::Logger::Initialize(L"KomaView");
+    bool enable_log = koma::AppController::LoadSavedLoggingFlag();
+    koma::Logger::Initialize(L"KomaView", enable_log);
     KOMA_LOG_INFO("MAIN", "KomaView starting...");
 
     WNDCLASSEXW wc{};
@@ -277,6 +290,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     wc.style = CS_CLASSDC;
     wc.lpfnWndProc = WndProc;
     wc.hInstance = hInstance;
+    wc.hIcon = LoadIconW(hInstance, MAKEINTRESOURCEW(101));
+    wc.hIconSm = LoadIconW(hInstance, MAKEINTRESOURCEW(101));
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.lpszClassName = L"KomaViewWindowClass";
     RegisterClassExW(&wc);

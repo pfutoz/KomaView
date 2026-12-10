@@ -151,6 +151,8 @@ void DrawSettingsOverlay(AppController& app, UiManager& ui) {
         }
 
         ImGui::Separator();
+        ImGui::Checkbox("フォルダ/書庫の最後まで見たら次へ自動移動", &s.auto_next_folder);
+        ImGui::Checkbox("ファイル別に前回の閲覧位置から自動再開する", &s.remember_page_per_file);
         ImGui::Checkbox("起動時スプラッシュ演出を有効にする", &s.show_splash);
         ImGui::SameLine();
         if (ImGui::Button("スプラッシュ再生テスト")) {
@@ -158,9 +160,35 @@ void DrawSettingsOverlay(AppController& app, UiManager& ui) {
         }
     }
 
-    // 5. Diagnostics & Logs
-    if (ImGui::CollapsingHeader("ログ・診断情報")) {
-        ImGui::TextWrapped("ログファイル: %s", WideToUtf8(Logger::GetLogFilePath()).c_str());
+    // 5. History & Bookmarks
+    if (ImGui::CollapsingHeader("履歴・閲覧位置の管理")) {
+        ImGui::Text("保存済み閲覧位置: %zu 件 / ファイル履歴: %zu 件 / フォルダ履歴: %zu 件",
+                    app.History().SavedPositionCount(),
+                    app.History().RecentFiles().size(),
+                    app.History().RecentFolders().size());
+        if (ImGui::Button("ファイル履歴クリア")) {
+            app.History().ClearFileHistory();
+            app.History().Save();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("フォルダ履歴クリア")) {
+            app.History().ClearFolderHistory();
+            app.History().Save();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("全閲覧位置リセット")) {
+            app.History().ClearAllPositions();
+            app.History().Save();
+        }
+    }
+
+    // 6. Diagnostics & Logs
+    if (ImGui::CollapsingHeader("ログ・診断情報", ImGuiTreeNodeFlags_DefaultOpen)) {
+        if (ImGui::Checkbox("デバッグログ出力を有効にする (ON/OFF)", &s.enable_logging)) {
+            app.ApplyLoggingSetting();
+        }
+        ImGui::TextDisabled("※OFF時も万が一のクラッシュ時は .dmp を自動保存します");
+        ImGui::TextWrapped("ログ出力先: %s", WideToUtf8(Logger::GetLogFilePath()).c_str());
         if (ImGui::Button("ログフォルダを開く")) {
             ShellExecuteW(nullptr, L"open", Logger::GetLogDirectory().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         }

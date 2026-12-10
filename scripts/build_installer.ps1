@@ -21,7 +21,8 @@ $files = @(
     "KomaWorker.exe",
     "onnxruntime.dll",
     "DirectML.dll",
-    "7z.dll"
+    "7z.dll",
+    "pdfium.dll"
 )
 foreach ($f in $files) {
     $src = Join-Path $BuildDir $f

@@ -68,6 +68,7 @@ endif()
 # External prebuilt dependencies (downloaded by scripts/setup_deps.ps1)
 set(ORT_ROOT "${CMAKE_SOURCE_DIR}/third_party/onnxruntime-directml")
 set(SEVENZIP_ROOT "${CMAKE_SOURCE_DIR}/third_party/7zip")
+set(PDFIUM_ROOT "${CMAKE_SOURCE_DIR}/third_party/pdfium")
 
 if(NOT EXISTS "${ORT_ROOT}/lib/onnxruntime.lib")
     message(FATAL_ERROR "ONNX Runtime DirectML not found at ${ORT_ROOT}. Run scripts/setup_deps.ps1 first.")
@@ -80,6 +81,7 @@ add_library(koma_common STATIC
     src/common/natural_sort.cpp
     src/common/ipc_protocol.cpp
     src/common/logger.cpp
+    src/app/history_manager.cpp
 )
 target_include_directories(koma_common PUBLIC
     ${CMAKE_SOURCE_DIR}/src
@@ -108,6 +110,7 @@ add_library(koma_worker_core STATIC
     src/worker/sevenzip_bridge.cpp
     src/worker/solid_cache.cpp
     src/worker/image_decoder.cpp
+    src/worker/pdf_renderer.cpp
 )
 target_include_directories(koma_worker_core PUBLIC
     ${CMAKE_SOURCE_DIR}/src
@@ -129,6 +132,7 @@ target_link_libraries(KomaWorker PRIVATE koma_worker_core)
 # Main Viewer application (KomaView.exe)
 # ------------------------------------------------------------------------------
 add_executable(KomaView WIN32
+    src/app/komaview.rc
     src/app/main.cpp
     src/app/app_controller.cpp
     src/app/vfs_manager.cpp
@@ -170,6 +174,7 @@ add_custom_command(TARGET KomaView POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${ORT_ROOT}/bin/onnxruntime.dll" "$<TARGET_FILE_DIR:KomaView>"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${ORT_ROOT}/bin/DirectML.dll" "$<TARGET_FILE_DIR:KomaView>"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${SEVENZIP_ROOT}/7z.dll" "$<TARGET_FILE_DIR:KomaView>"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${PDFIUM_ROOT}/bin/pdfium.dll" "$<TARGET_FILE_DIR:KomaView>"
     COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:KomaView>/shaders"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_SOURCE_DIR}/src/app/renderer/shaders/manga_ps.hlsl" "$<TARGET_FILE_DIR:KomaView>/shaders/manga_ps.hlsl"
 )
@@ -183,6 +188,8 @@ add_executable(koma_tests
     tests/test_lru_cache.cpp
     tests/test_tile_processor.cpp
     tests/test_vfs_nested.cpp
+    tests/test_pdf_renderer.cpp
+    tests/test_history_manager.cpp
 )
 target_link_libraries(koma_tests PRIVATE
     koma_common
@@ -192,6 +199,7 @@ target_link_libraries(koma_tests PRIVATE
 )
 add_custom_command(TARGET koma_tests POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${SEVENZIP_ROOT}/7z.dll" "$<TARGET_FILE_DIR:koma_tests>"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${PDFIUM_ROOT}/bin/pdfium.dll" "$<TARGET_FILE_DIR:koma_tests>"
 )
 
 add_test(NAME koma_tests COMMAND koma_tests)

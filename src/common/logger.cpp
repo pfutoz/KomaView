@@ -1,6 +1,7 @@
 #include "common/logger.h"
 #include "common/vfs_types.h"
 
+#include <atomic>
 #include <cstdarg>
 #include <cstdio>
 #include <dbghelp.h>
@@ -20,6 +21,8 @@ FILE* g_log_file = nullptr;
 std::wstring g_log_dir;
 std::wstring g_log_path;
 std::wstring g_app_tag = L"KomaView";
+std::atomic<bool> g_enabled{false};
+bool g_initialized = false;
 
 const char* LevelToString(LogLevel lv) {
     switch (lv) {
@@ -39,7 +42,6 @@ std::wstring ResolveLogDir() {
         std::error_code ec;
         std::filesystem::create_directories(dir, ec);
         if (!ec) {
-            // Test writability
             auto test_file = dir / L".write_test";
             FILE* f = _wfopen(test_file.c_str(), L"wb");
             if (f) {
@@ -61,21 +63,54 @@ std::wstring ResolveLogDir() {
     return L".";
 }
 
+void OpenLogFileLocked() {
+    if (g_log_file) return;
+    if (g_log_dir.empty()) {
+        g_log_dir = ResolveLogDir();
+    }
+    g_log_path = (std::filesystem::path(g_log_dir) / (g_app_tag + L".log")).wstring();
+
+    std::error_code ec;
+    if (std::filesystem::exists(g_log_path, ec) && std::filesystem::file_size(g_log_path, ec) > 5 * 1024 * 1024) {
+        std::wstring backup = (std::filesystem::path(g_log_dir) / (g_app_tag + L".prev.log")).wstring();
+        std::filesystem::rename(g_log_path, backup, ec);
+    }
+
+    g_log_file = _wfopen(g_log_path.c_str(), L"ab");
+    if (g_log_file) {
+        SYSTEMTIME st{};
+        GetLocalTime(&st);
+        fprintf(g_log_file, "\n========== %s session started %04u-%02u-%02u %02u:%02u:%02u (PID=%lu) ==========\n",
+                WideToUtf8(g_app_tag).c_str(), st.wYear, st.wMonth, st.wDay,
+                st.wHour, st.wMinute, st.wSecond, GetCurrentProcessId());
+        fflush(g_log_file);
+    }
+}
+
+void CloseLogFileLocked() {
+    if (g_log_file) {
+        fflush(g_log_file);
+        fclose(g_log_file);
+        g_log_file = nullptr;
+    }
+}
+
 LONG WINAPI KomaUnhandledExceptionFilter(EXCEPTION_POINTERS* ep) {
     DWORD code = ep && ep->ExceptionRecord ? ep->ExceptionRecord->ExceptionCode : 0;
     void* addr = ep && ep->ExceptionRecord ? ep->ExceptionRecord->ExceptionAddress : nullptr;
 
+    // Always capture fatal crash info & MiniDump even if normal logging is disabled
     Logger::LogFormat(LogLevel::Fatal, "CRASH",
                       "Unhandled exception! Code=0x%08lX Address=%p Thread=%lu",
                       code, addr, GetCurrentThreadId());
 
-    // Write MiniDump for post-mortem debugging
+    std::wstring dump_dir = Logger::GetLogDirectory();
     SYSTEMTIME st{};
     GetLocalTime(&st);
     wchar_t dump_name[128]{};
     swprintf_s(dump_name, L"%s_crash_%04u%02u%02u_%02u%02u%02u.dmp",
                g_app_tag.c_str(), st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
-    std::wstring dump_path = (std::filesystem::path(g_log_dir) / dump_name).wstring();
+    std::wstring dump_path = (std::filesystem::path(dump_dir) / dump_name).wstring();
 
     HANDLE hFile = CreateFileW(dump_path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (hFile != INVALID_HANDLE_VALUE) {
@@ -96,44 +131,45 @@ LONG WINAPI KomaUnhandledExceptionFilter(EXCEPTION_POINTERS* ep) {
 
 } // namespace
 
-void Logger::Initialize(const std::wstring& app_tag) {
+void Logger::Initialize(const std::wstring& app_tag, bool enabled) {
     std::lock_guard<std::mutex> lock(g_log_mutex);
-    if (g_log_file) return;
-
     g_app_tag = app_tag;
-    g_log_dir = ResolveLogDir();
-    g_log_path = (std::filesystem::path(g_log_dir) / (app_tag + L".log")).wstring();
-
-    // Rotate previous log if > 5 MB
-    std::error_code ec;
-    if (std::filesystem::exists(g_log_path, ec) && std::filesystem::file_size(g_log_path, ec) > 5 * 1024 * 1024) {
-        std::wstring backup = (std::filesystem::path(g_log_dir) / (app_tag + L".prev.log")).wstring();
-        std::filesystem::rename(g_log_path, backup, ec);
+    g_enabled.store(enabled, std::memory_order_release);
+    if (!g_initialized) {
+        SetUnhandledExceptionFilter(KomaUnhandledExceptionFilter);
+        g_initialized = true;
     }
-
-    g_log_file = _wfopen(g_log_path.c_str(), L"ab");
-    SetUnhandledExceptionFilter(KomaUnhandledExceptionFilter);
-
-    if (g_log_file) {
-        SYSTEMTIME st{};
-        GetLocalTime(&st);
-        fprintf(g_log_file, "\n========== %s session started %04u-%02u-%02u %02u:%02u:%02u (PID=%lu) ==========\n",
-                WideToUtf8(app_tag).c_str(), st.wYear, st.wMonth, st.wDay,
-                st.wHour, st.wMinute, st.wSecond, GetCurrentProcessId());
-        fflush(g_log_file);
+    if (enabled) {
+        OpenLogFileLocked();
+    } else {
+        CloseLogFileLocked();
     }
+}
+
+void Logger::SetEnabled(bool enabled) {
+    std::lock_guard<std::mutex> lock(g_log_mutex);
+    bool prev = g_enabled.exchange(enabled, std::memory_order_acq_rel);
+    if (enabled && !prev) {
+        OpenLogFileLocked();
+    } else if (!enabled && prev) {
+        CloseLogFileLocked();
+    }
+}
+
+bool Logger::IsEnabled() {
+    return g_enabled.load(std::memory_order_acquire);
 }
 
 void Logger::Shutdown() {
     std::lock_guard<std::mutex> lock(g_log_mutex);
-    if (g_log_file) {
-        fflush(g_log_file);
-        fclose(g_log_file);
-        g_log_file = nullptr;
-    }
+    CloseLogFileLocked();
 }
 
 void Logger::Log(LogLevel level, const char* tag, const std::string& msg) {
+    if (!g_enabled.load(std::memory_order_acquire) && level != LogLevel::Fatal) {
+        return;
+    }
+
     SYSTEMTIME st{};
     GetLocalTime(&st);
     DWORD tid = GetCurrentThreadId();
@@ -146,14 +182,21 @@ void Logger::Log(LogLevel level, const char* tag, const std::string& msg) {
     std::string line = std::string(prefix) + msg + "\n";
 
     std::lock_guard<std::mutex> lock(g_log_mutex);
+    if (!g_log_file && (g_enabled.load(std::memory_order_acquire) || level == LogLevel::Fatal)) {
+        OpenLogFileLocked();
+    }
     if (g_log_file) {
         fwrite(line.data(), 1, line.size(), g_log_file);
-        fflush(g_log_file); // Flush immediately so crash logs are never lost
+        fflush(g_log_file);
     }
     OutputDebugStringA(line.c_str());
 }
 
 void Logger::LogFormat(LogLevel level, const char* tag, const char* fmt, ...) {
+    if (!g_enabled.load(std::memory_order_acquire) && level != LogLevel::Fatal) {
+        return;
+    }
+
     va_list args;
     va_start(args, fmt);
     va_list args_copy;
@@ -173,11 +216,18 @@ void Logger::LogFormat(LogLevel level, const char* tag, const char* fmt, ...) {
 
 std::wstring Logger::GetLogFilePath() {
     std::lock_guard<std::mutex> lock(g_log_mutex);
+    if (g_log_path.empty()) {
+        if (g_log_dir.empty()) g_log_dir = ResolveLogDir();
+        g_log_path = (std::filesystem::path(g_log_dir) / (g_app_tag + L".log")).wstring();
+    }
     return g_log_path;
 }
 
 std::wstring Logger::GetLogDirectory() {
     std::lock_guard<std::mutex> lock(g_log_mutex);
+    if (g_log_dir.empty()) {
+        g_log_dir = ResolveLogDir();
+    }
     return g_log_dir;
 }
 

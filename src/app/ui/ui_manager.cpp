@@ -207,8 +207,74 @@ ScreenRect UiManager::BuildUi(AppController& app, HWND hwnd, bool is_fullscreen,
         if (ImGui::BeginMainMenuBar()) {
             menu_bar_h = ImGui::GetWindowHeight();
             if (ImGui::BeginMenu("ファイル")) {
-                if (ImGui::MenuItem("アーカイブ / 画像を開く...", "O")) app.OpenFileDialog(hwnd);
+                if (ImGui::MenuItem("アーカイブ / PDF / 画像を開く...", "O")) app.OpenFileDialog(hwnd);
                 if (ImGui::MenuItem("フォルダを開く...", "Ctrl+O")) app.OpenFolderDialog(hwnd);
+                ImGui::Separator();
+                if (ImGui::BeginMenu("最近開いたファイル")) {
+                    auto files = app.History().RecentFiles();
+                    if (files.empty()) {
+                        ImGui::MenuItem("(履歴なし)", nullptr, false, false);
+                    } else {
+                        size_t limit = (std::min)(files.size(), size_t(20));
+                        for (size_t i = 0; i < limit; ++i) {
+                            const auto& e = files[i];
+                            char buf[384]{};
+                            if (e.total_pages > 0) {
+                                snprintf(buf, sizeof(buf), "%s  [%d/%d]##rf_%zu",
+                                         WideToUtf8(e.display_name).c_str(), e.page_index + 1, e.total_pages, i);
+                            } else {
+                                snprintf(buf, sizeof(buf), "%s##rf_%zu", WideToUtf8(e.display_name).c_str(), i);
+                            }
+                            if (ImGui::MenuItem(buf)) {
+                                app.OpenPath(e.path);
+                            }
+                            if (ImGui::IsItemHovered()) {
+                                ImGui::SetTooltip("%s", WideToUtf8(e.path).c_str());
+                            }
+                        }
+                        ImGui::Separator();
+                        if (ImGui::MenuItem("ファイル履歴をクリア")) {
+                            app.History().ClearFileHistory();
+                            app.History().Save();
+                        }
+                    }
+                    ImGui::EndMenu();
+                }
+                if (ImGui::BeginMenu("最近開いたフォルダ")) {
+                    auto folders = app.History().RecentFolders();
+                    if (folders.empty()) {
+                        ImGui::MenuItem("(履歴なし)", nullptr, false, false);
+                    } else {
+                        size_t limit = (std::min)(folders.size(), size_t(20));
+                        for (size_t i = 0; i < limit; ++i) {
+                            const auto& e = folders[i];
+                            char buf[384]{};
+                            if (e.total_pages > 0) {
+                                snprintf(buf, sizeof(buf), "%s  [%d/%d]##rd_%zu",
+                                         WideToUtf8(e.display_name).c_str(), e.page_index + 1, e.total_pages, i);
+                            } else {
+                                snprintf(buf, sizeof(buf), "%s##rd_%zu", WideToUtf8(e.display_name).c_str(), i);
+                            }
+                            if (ImGui::MenuItem(buf)) {
+                                app.OpenPath(e.path);
+                            }
+                            if (ImGui::IsItemHovered()) {
+                                ImGui::SetTooltip("%s", WideToUtf8(e.path).c_str());
+                            }
+                        }
+                        ImGui::Separator();
+                        if (ImGui::MenuItem("フォルダ履歴をクリア")) {
+                            app.History().ClearFolderHistory();
+                            app.History().Save();
+                        }
+                    }
+                    ImGui::EndMenu();
+                }
+                ImGui::Separator();
+                if (ImGui::MenuItem("次のフォルダ / 書庫へ移動", "]")) app.OpenAdjacentContainer(+1);
+                if (ImGui::MenuItem("前のフォルダ / 書庫へ移動", "[")) app.OpenAdjacentContainer(-1);
+                ImGui::MenuItem("末尾で次のフォルダへ自動移動", nullptr, &s.auto_next_folder);
+                ImGui::MenuItem("ファイル別に閲覧位置を記憶", nullptr, &s.remember_page_per_file);
                 ImGui::Separator();
                 if (ImGui::MenuItem("終了", "Alt+F4")) PostMessageW(hwnd, WM_CLOSE, 0, 0);
                 ImGui::EndMenu();
@@ -343,6 +409,26 @@ ScreenRect UiManager::BuildUi(AppController& app, HWND hwnd, bool is_fullscreen,
         ImGui::End();
     }
 
+    // Subtle toast notification (e.g. when auto-advancing to next folder/archive)
+    app.TickToast(io.DeltaTime);
+    if (app.ToastRemainingSec() > 0.0f && !app.LastToastMessage().empty() && app.Vfs().PageCount() > 0) {
+        float alpha = std::clamp(app.ToastRemainingSec() / 0.5f, 0.0f, 1.0f);
+        float toast_y = menu_bar_h + (s.toolbar_pos == ToolbarPosition::Top ? 64.0f : 16.0f);
+        ImGui::SetNextWindowPos(ImVec2(left_w + (win_w - left_w) * 0.5f, toast_y), ImGuiCond_Always, ImVec2(0.5f, 0.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 10.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f, 7.0f));
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.06f, 0.10f, 0.16f, 0.82f * alpha));
+        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.25f, 0.80f, 1.0f, 0.55f * alpha));
+        ImGui::Begin("##ToastPill", nullptr,
+                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                     ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav |
+                     ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings);
+        ImGui::TextColored(ImVec4(0.92f, 0.97f, 1.0f, alpha), "%s", app.LastToastMessage().c_str());
+        ImGui::End();
+        ImGui::PopStyleColor(2);
+        ImGui::PopStyleVar(2);
+    }
+
     // Empty state welcome prompt
     if (app.Vfs().PageCount() == 0 && !splash_.IsActive()) {
         ImGui::SetNextWindowPos(ImVec2(win_w * 0.5f, win_h * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
@@ -350,12 +436,34 @@ ScreenRect UiManager::BuildUi(AppController& app, HWND hwnd, bool is_fullscreen,
                      ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove);
         ImGui::Text("KomaView — 高速・高安定・AI超解像 漫画ビューワー");
         ImGui::Separator();
-        ImGui::Text("フォルダ または ZIP / RAR / 7z（多段圧縮対応）を");
+        ImGui::Text("フォルダ / PDF / ZIP / RAR / 7z（多段圧縮対応）を");
         ImGui::Text("このウィンドウにドラッグ＆ドロップしてください。");
         ImGui::Spacing();
-        if (ImGui::Button("アーカイブ / 画像を開く (O)", ImVec2(220, 34))) app.OpenFileDialog(hwnd);
+        if (ImGui::Button("書庫 / PDF / 画像を開く (O)", ImVec2(230, 34))) app.OpenFileDialog(hwnd);
         ImGui::SameLine();
         if (ImGui::Button("フォルダを開く (Ctrl+O)", ImVec2(200, 34))) app.OpenFolderDialog(hwnd);
+
+        // Quick-resume recent files on empty welcome screen
+        auto recent = app.History().RecentFiles();
+        if (!recent.empty()) {
+            ImGui::Spacing();
+            ImGui::Separator();
+            ImGui::TextDisabled("最近開いたファイル (クリックで続きから再開):");
+            size_t cnt = (std::min)(recent.size(), size_t(5));
+            for (size_t i = 0; i < cnt; ++i) {
+                const auto& e = recent[i];
+                char lbl[384]{};
+                if (e.total_pages > 0) {
+                    snprintf(lbl, sizeof(lbl), "  %s  [%d / %d]##wel_%zu",
+                             WideToUtf8(e.display_name).c_str(), e.page_index + 1, e.total_pages, i);
+                } else {
+                    snprintf(lbl, sizeof(lbl), "  %s##wel_%zu", WideToUtf8(e.display_name).c_str(), i);
+                }
+                if (ImGui::Selectable(lbl)) {
+                    app.OpenPath(e.path);
+                }
+            }
+        }
         if (!app.LastToastMessage().empty()) {
             ImGui::Spacing();
             ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.4f, 1.0f), "%s", app.LastToastMessage().c_str());

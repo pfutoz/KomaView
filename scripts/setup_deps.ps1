@@ -93,6 +93,31 @@ if (-not (Test-Path $SevenZipDll)) {
     Write-Host "7z.dll already present."
 }
 
+# 3.5 PDFium (pdfium.dll x64) for native fast PDF rendering inside KomaWorker
+$PdfiumDir = Join-Path $ThirdParty "pdfium"
+$PdfiumDll = Join-Path $PdfiumDir "bin\pdfium.dll"
+if (-not (Test-Path $PdfiumDll)) {
+    Write-Host "=== Setting up PDFium (pdfium.dll x64) ==="
+    New-Item -ItemType Directory -Force -Path (Join-Path $PdfiumDir "bin") | Out-Null
+    $pdfTgz = Join-Path $TempDir "pdfium-win-x64.tgz"
+    $pdfExtract = Join-Path $TempDir "pdfium-extract"
+    if (Test-Path $pdfExtract) { Remove-Item -Recurse -Force $pdfExtract }
+    New-Item -ItemType Directory -Force -Path $pdfExtract | Out-Null
+
+    $pdfUrl = "https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-win-x64.tgz"
+    Download-File $pdfUrl $pdfTgz
+    tar -xzf $pdfTgz -C $pdfExtract
+    $foundPdfDll = Get-ChildItem -Path $pdfExtract -Recurse -Filter "pdfium.dll" | Select-Object -First 1
+    if ($foundPdfDll) {
+        Copy-Item -Path $foundPdfDll.FullName -Destination $PdfiumDll -Force
+        Write-Host "pdfium.dll ready."
+    } else {
+        throw "Failed to extract pdfium.dll from $pdfTgz"
+    }
+} else {
+    Write-Host "pdfium.dll already present."
+}
+
 # 4. Initial Manga/Anime ONNX Super-Resolution Models
 if (-not $SkipModels) {
     Write-Host "=== Setting up Manga/Anime ONNX Super-Resolution Models ==="

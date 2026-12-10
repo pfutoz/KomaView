@@ -15,10 +15,13 @@ enum class LogLevel {
 
 class Logger {
 public:
-    // Initializes file logging under <exe_dir>/logs/ (falls back to %LOCALAPPDATA%/KomaView/logs/).
-    // Also installs an unhandled exception filter that logs exception info and writes a .dmp crash dump.
-    static void Initialize(const std::wstring& app_tag);
+    // Initializes logger state and installs the crash dump handler.
+    // When enabled == false, no log file is opened or written unless enabled later or on Fatal crash.
+    static void Initialize(const std::wstring& app_tag, bool enabled = false);
     static void Shutdown();
+
+    static void SetEnabled(bool enabled);
+    static bool IsEnabled();
 
     static void Log(LogLevel level, const char* tag, const std::string& msg);
     static void LogFormat(LogLevel level, const char* tag, const char* fmt, ...);

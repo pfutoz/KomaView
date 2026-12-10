@@ -1,5 +1,6 @@
 #pragma once
 
+#include "app/history_manager.h"
 #include "app/prefetch_engine.h"
 #include "app/renderer/dx12_context.h"
 #include "app/renderer/manga_renderer.h"
@@ -43,13 +44,16 @@ struct AppSettings {
     bool show_settings = false;
     bool show_hud = true;
 
-    // v1.1 UI / UX settings
+    // v1.1 / v1.2 UI / UX settings
     bool menu_always_visible = false;
     ToolbarPosition toolbar_pos = ToolbarPosition::Top;
     bool toolbar_auto_hide = false;
     bool show_page_overlay = true;
     OverlayCorner page_overlay_corner = OverlayCorner::BottomLeft;
     bool show_splash = true;
+    bool auto_next_folder = true;
+    bool remember_page_per_file = true;
+    bool enable_logging = false;
 
     // Window placement persistence
     bool has_window_pos = false;
@@ -86,13 +90,15 @@ public:
     bool Initialize(Dx12Context* dx12);
     void Shutdown();
 
-    bool OpenPath(const std::wstring& path, int initial_page = 0);
+    // initial_page < 0 means auto-resume from saved per-file position if enabled.
+    bool OpenPath(const std::wstring& path, int initial_page = -1);
     void OpenFileDialog(HWND hwnd);
     void OpenFolderDialog(HWND hwnd);
 
     void NextPage();
     void PrevPage();
     void JumpToPage(int page_index);
+    bool OpenAdjacentContainer(int delta);
     void ToggleSpreadShift();
     void ResetZoom();
     void AdjustZoom(float factor);
@@ -101,6 +107,7 @@ public:
     // Applies GPU-tailored preset (HighEnd for RTX 5070 12GB, LaptopEco for iGPU).
     void ApplyProfilePreset(GpuProfile profile);
     void ApplyUpscalerSettings();
+    void ApplyLoggingSetting();
 
     // Per-frame update & DX12 page rendering (called between BeginFrame and ImGui render).
     void UpdateAndRenderPages(const ScreenRect& content_rect);
@@ -112,6 +119,7 @@ public:
     void LoadSettings();
     void CaptureWindowPlacement(HWND hwnd);
     static bool LoadSavedWindowPlacement(int& x, int& y, int& w, int& h, bool& maximized);
+    static bool LoadSavedLoggingFlag();
     static std::wstring GetSettingsFilePath();
 
     AppSettings& Settings() { return settings_; }
@@ -121,6 +129,8 @@ public:
 
     VfsManager& Vfs() { return vfs_; }
     const VfsManager& Vfs() const { return vfs_; }
+    HistoryManager& History() { return history_; }
+    const HistoryManager& History() const { return history_; }
     PrefetchEngine& Prefetch() { return prefetch_; }
     UpscaleQueue& Upscaler() { return upscaler_; }
     TextureManager* Textures() { return tex_mgr_.get(); }
@@ -130,7 +140,9 @@ public:
     int SecondaryPage() const { return secondary_page_; }
     const std::vector<UpscaleModelInfo>& AvailableModels() const { return models_; }
     const std::string& LastToastMessage() const { return toast_msg_; }
-    void SetToast(const std::string& msg);
+    float ToastRemainingSec() const { return toast_timer_; }
+    void TickToast(float dt) { if (toast_timer_ > 0.0f) toast_timer_ = (std::max)(0.0f, toast_timer_ - dt); }
+    void SetToast(const std::string& msg, float duration_sec = 2.4f);
     void RefreshModels();
 
 private:
@@ -144,6 +156,7 @@ private:
     std::unique_ptr<MangaRenderer> renderer_;
 
     VfsManager vfs_;
+    HistoryManager history_;
     PrefetchEngine prefetch_;
     UpscaleQueue upscaler_;
 
@@ -158,7 +171,9 @@ private:
     int current_page_ = 0;
     int secondary_page_ = -1;
     int last_direction_ = 1;
+    std::wstring active_history_key_;
     std::string toast_msg_;
+    float toast_timer_ = 0.0f;
 };
 
 } // namespace koma
