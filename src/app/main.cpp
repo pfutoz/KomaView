@@ -2,6 +2,7 @@
 #include "app/renderer/dx12_context.h"
 #include "app/ui/ui_manager.h"
 #include "common/logger.h"
+#include "common/version.h"
 
 #include <dwmapi.h>
 #include <filesystem>
@@ -205,6 +206,15 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
                     case 'H':
                         st->app->Settings().show_hud = !st->app->Settings().show_hud;
                         break;
+                    case 'K':
+                    case VK_F1:
+                        st->app->Settings().show_keybind_overlay = !st->app->Settings().show_keybind_overlay;
+                        break;
+                    case VK_OEM_2: // '?' (Shift+/)
+                        if (shift) {
+                            st->app->Settings().show_keybind_overlay = !st->app->Settings().show_keybind_overlay;
+                        }
+                        break;
                     case 'I':
                         st->app->Settings().show_page_overlay = !st->app->Settings().show_page_overlay;
                         break;
@@ -256,7 +266,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
                         ToggleFullscreen(hwnd, *st);
                         break;
                     case VK_ESCAPE:
-                        if (st->is_fullscreen) ToggleFullscreen(hwnd, *st);
+                        if (st->app->Settings().show_keybind_overlay) {
+                            st->app->Settings().show_keybind_overlay = false;
+                        } else if (st->is_fullscreen) {
+                            ToggleFullscreen(hwnd, *st);
+                        }
                         break;
                 }
             }
@@ -300,10 +314,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     bool win_maximized = false;
     bool has_saved_pos = koma::AppController::LoadSavedWindowPlacement(win_x, win_y, win_w, win_h, win_maximized);
 
+    std::wstring window_title = L"KomaView v" + koma::Utf8ToWide(KOMA_APP_VERSION);
     HWND hwnd = CreateWindowExW(
         WS_EX_ACCEPTFILES,
         wc.lpszClassName,
-        L"KomaView",
+        window_title.c_str(),
         WS_OVERLAPPEDWINDOW,
         has_saved_pos ? win_x : CW_USEDEFAULT,
         has_saved_pos ? win_y : CW_USEDEFAULT,

@@ -34,6 +34,7 @@ public:
 private:
     void DrawPageInfoOverlay(AppController& app, float win_w, float win_h,
                              float sidebar_left_w, float menu_top_h, bool filmstrip_visible);
+    void DrawUpdateBanner(AppController& app, HWND hwnd, float win_w, float menu_top_h, float sidebar_left_w);
 
     bool initialized_ = false;
     float menu_hold_timer_ = 0.0f;
@@ -43,6 +44,8 @@ private:
 
 void DrawSidebarPanel(AppController& app, float top_offset, float width, float height);
 void DrawFilmstripBar(AppController& app, float x, float y, float width, float height);
-void DrawSettingsOverlay(AppController& app, UiManager& ui);
+void DrawSettingsOverlay(AppController& app, UiManager& ui, HWND hwnd);
+void DrawKeybindOverlay(AppController& app, float win_w, float win_h,
+                        float sidebar_left_w, float menu_top_h, bool filmstrip_visible);
 
 } // namespace koma

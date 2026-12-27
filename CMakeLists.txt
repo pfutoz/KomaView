@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(KomaView VERSION 1.0.0 LANGUAGES CXX)
+project(KomaView VERSION 1.3.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -82,7 +82,11 @@ add_library(koma_common STATIC
     src/common/natural_sort.cpp
     src/common/ipc_protocol.cpp
     src/common/logger.cpp
+    src/common/version.cpp
     src/app/history_manager.cpp
+)
+target_compile_definitions(koma_common PUBLIC
+    KOMA_APP_VERSION="${PROJECT_VERSION}"
 )
 target_include_directories(koma_common PUBLIC
     ${CMAKE_SOURCE_DIR}/src
@@ -136,6 +140,7 @@ add_executable(KomaView WIN32
     src/app/komaview.rc
     src/app/main.cpp
     src/app/app_controller.cpp
+    src/app/update_manager.cpp
     src/app/vfs_manager.cpp
     src/app/prefetch_engine.cpp
     src/app/renderer/dx12_context.cpp
@@ -149,6 +154,7 @@ add_executable(KomaView WIN32
     src/app/ui/sidebar_panel.cpp
     src/app/ui/filmstrip_bar.cpp
     src/app/ui/settings_overlay.cpp
+    src/app/ui/keybind_overlay.cpp
 )
 target_include_directories(KomaView PRIVATE
     ${CMAKE_SOURCE_DIR}/src
@@ -168,6 +174,7 @@ target_link_libraries(KomaView PRIVATE
     shell32
     comdlg32
     dwmapi
+    winhttp
 )
 
 # Copy runtime DLLs & shaders next to executables
@@ -191,6 +198,7 @@ add_executable(koma_tests
     tests/test_vfs_nested.cpp
     tests/test_pdf_renderer.cpp
     tests/test_history_manager.cpp
+    tests/test_version_updater.cpp
 )
 target_link_libraries(koma_tests PRIVATE
     koma_common

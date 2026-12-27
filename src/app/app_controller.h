@@ -5,6 +5,7 @@
 #include "app/renderer/dx12_context.h"
 #include "app/renderer/manga_renderer.h"
 #include "app/renderer/texture_manager.h"
+#include "app/update_manager.h"
 #include "app/upscaler/dml_upscaler.h"
 #include "app/upscaler/upscale_queue.h"
 #include "app/vfs_manager.h"
@@ -43,8 +44,9 @@ struct AppSettings {
     bool show_filmstrip = false;
     bool show_settings = false;
     bool show_hud = true;
+    bool show_keybind_overlay = false;
 
-    // v1.1 / v1.2 UI / UX settings
+    // v1.1 / v1.2 / v1.3 UI / UX & updater settings
     bool menu_always_visible = false;
     ToolbarPosition toolbar_pos = ToolbarPosition::Top;
     bool toolbar_auto_hide = false;
@@ -54,6 +56,8 @@ struct AppSettings {
     bool auto_next_folder = true;
     bool remember_page_per_file = true;
     bool enable_logging = false;
+    bool auto_check_updates = true;
+    std::string skipped_update_version;
 
     // Window placement persistence
     bool has_window_pos = false;
@@ -131,6 +135,8 @@ public:
     const VfsManager& Vfs() const { return vfs_; }
     HistoryManager& History() { return history_; }
     const HistoryManager& History() const { return history_; }
+    UpdateManager& Updater() { return updater_; }
+    const UpdateManager& Updater() const { return updater_; }
     PrefetchEngine& Prefetch() { return prefetch_; }
     UpscaleQueue& Upscaler() { return upscaler_; }
     TextureManager* Textures() { return tex_mgr_.get(); }
@@ -157,6 +163,7 @@ private:
 
     VfsManager vfs_;
     HistoryManager history_;
+    UpdateManager updater_;
     PrefetchEngine prefetch_;
     UpscaleQueue upscaler_;
 

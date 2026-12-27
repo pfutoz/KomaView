@@ -68,12 +68,18 @@ bool AppController::Initialize(Dx12Context* dx12) {
     prefetch_.Start();
     upscaler_.Start();
 
+    updater_.Initialize();
+    if (settings_.auto_check_updates) {
+        updater_.CheckForUpdatesAsync(false);
+    }
+
     KOMA_LOG_INFO("APP", "AppController initialized (profile=%d, models=%zu)",
                   static_cast<int>(detected), models_.size());
     return true;
 }
 
 void AppController::Shutdown() {
+    updater_.Shutdown();
     SaveSettings();
     upscaler_.Stop();
     prefetch_.Stop();
@@ -645,6 +651,8 @@ void AppController::SaveSettings() {
         j["auto_next_folder"] = settings_.auto_next_folder;
         j["remember_page_per_file"] = settings_.remember_page_per_file;
         j["enable_logging"] = settings_.enable_logging;
+        j["auto_check_updates"] = settings_.auto_check_updates;
+        j["skipped_update_version"] = settings_.skipped_update_version;
         j["has_window_pos"] = settings_.has_window_pos;
         j["win_x"] = settings_.win_x;
         j["win_y"] = settings_.win_y;
@@ -697,6 +705,8 @@ void AppController::LoadSettings() {
         settings_.auto_next_folder = j.value("auto_next_folder", settings_.auto_next_folder);
         settings_.remember_page_per_file = j.value("remember_page_per_file", settings_.remember_page_per_file);
         settings_.enable_logging = j.value("enable_logging", settings_.enable_logging);
+        settings_.auto_check_updates = j.value("auto_check_updates", settings_.auto_check_updates);
+        settings_.skipped_update_version = j.value("skipped_update_version", settings_.skipped_update_version);
         settings_.has_window_pos = j.value("has_window_pos", settings_.has_window_pos);
         settings_.win_x = j.value("win_x", settings_.win_x);
         settings_.win_y = j.value("win_y", settings_.win_y);

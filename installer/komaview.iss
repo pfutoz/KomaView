@@ -2,7 +2,7 @@
 ; Generates KomaView-Setup-x64.exe for easy deployment to main PC, sub-PCs, and laptops.
 
 #define MyAppName "KomaView"
-#define MyAppVersion "1.2.1"
+#define MyAppVersion "1.3.0"
 #define MyAppPublisher "KomaView"
 #define MyAppExeName "KomaView.exe"
 
@@ -25,6 +25,8 @@ WizardStyle=modern
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 UninstallDisplayIcon={app}\{#MyAppExeName}
+CloseApplications=yes
+RestartApplications=yes
 
 [Languages]
 Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
@@ -72,3 +74,5 @@ Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.pdf\shell\OpenWithK
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+; Auto-relaunch after silent self-update (/SILENT or /VERYSILENT)
+Filename: "{app}\{#MyAppExeName}"; Flags: nowait postinstall skipifnotsilent

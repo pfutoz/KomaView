@@ -1,11 +1,13 @@
 #include "app/ui/ui_manager.h"
 #include "common/logger.h"
+#include "common/version.h"
 
 #include <algorithm>
 #include <filesystem>
 #include <imgui.h>
 #include <imgui_impl_dx12.h>
 #include <imgui_impl_win32.h>
+#include <shellapi.h>
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
@@ -177,6 +179,107 @@ void UiManager::DrawPageInfoOverlay(AppController& app, float win_w, float win_h
     ImGui::PopStyleVar(2);
 }
 
+void UiManager::DrawUpdateBanner(AppController& app, HWND hwnd, float win_w, float menu_top_h, float sidebar_left_w) {
+    auto snap = app.Updater().GetSnapshot();
+    auto& s = app.Settings();
+
+    const bool show_avail = (snap.state == UpdateState::UpdateAvailable) &&
+                            !snap.banner_dismissed &&
+                            (snap.manual_check || snap.latest_version != s.skipped_update_version);
+    const bool show_progress = (snap.state == UpdateState::Downloading);
+    const bool show_ready = (snap.state == UpdateState::ReadyToInstall);
+    const bool show_manual_err = (snap.state == UpdateState::Error && snap.manual_check && !snap.banner_dismissed);
+
+    if (!show_avail && !show_progress && !show_ready && !show_manual_err) return;
+
+    const float top_y = menu_top_h + (s.toolbar_pos == ToolbarPosition::Top && !s.toolbar_auto_hide ? 62.0f : 12.0f);
+    const float right_x = (s.toolbar_pos == ToolbarPosition::Right && !s.toolbar_auto_hide) ? (win_w - 72.0f) : (win_w - 14.0f);
+    const float min_x = sidebar_left_w + 16.0f;
+    if (right_x <= min_x + 220.0f) return;
+
+    ImGui::SetNextWindowPos(ImVec2(right_x, top_y), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 8.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f, 9.0f));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.06f, 0.10f, 0.16f, 0.94f));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.28f, 0.80f, 1.00f, 0.65f));
+
+    if (ImGui::Begin("##UpdateBanner", nullptr,
+                     ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                     ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove |
+                     ImGuiWindowFlags_NoSavedSettings)) {
+        if (show_avail) {
+            ImGui::TextColored(ImVec4(0.42f, 0.90f, 1.0f, 1.0f),
+                               "KomaView v%s が利用可能です (現在 v%s)",
+                               snap.latest_version.c_str(), snap.current_version.c_str());
+            ImGui::Spacing();
+            if (!snap.asset_url.empty()) {
+                if (ImGui::Button("今すぐ更新 (Inno Setup)")) {
+                    app.Updater().StartDownloadAsync();
+                }
+                ImGui::SameLine();
+            }
+            if (!snap.html_url.empty()) {
+                if (ImGui::Button("リリースページ")) {
+                    ShellExecuteW(nullptr, L"open", Utf8ToWide(snap.html_url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                }
+                ImGui::SameLine();
+            }
+            if (ImGui::Button("スキップ")) {
+                s.skipped_update_version = snap.latest_version;
+                app.Updater().DismissBanner();
+                app.SaveSettings();
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("あとで")) {
+                app.Updater().DismissBanner();
+            }
+        } else if (show_progress) {
+            ImGui::TextColored(ImVec4(0.42f, 0.90f, 1.0f, 1.0f),
+                               "v%s をダウンロード中...", snap.latest_version.c_str());
+            float frac = (snap.total_bytes > 0)
+                             ? static_cast<float>(static_cast<double>(snap.downloaded_bytes) / static_cast<double>(snap.total_bytes))
+                             : 0.0f;
+            char overlay[96]{};
+            if (snap.total_bytes > 0) {
+                snprintf(overlay, sizeof(overlay), "%.1f / %.1f MB (%.0f%%)",
+                         snap.downloaded_bytes / (1024.0 * 1024.0),
+                         snap.total_bytes / (1024.0 * 1024.0),
+                         frac * 100.0f);
+            } else {
+                snprintf(overlay, sizeof(overlay), "%.1f MB", snap.downloaded_bytes / (1024.0 * 1024.0));
+            }
+            ImGui::ProgressBar(std::clamp(frac, 0.0f, 1.0f), ImVec2(260.0f, 0.0f), overlay);
+            ImGui::SameLine();
+            if (ImGui::Button("キャンセル")) {
+                app.Updater().CancelDownload();
+            }
+        } else if (show_ready) {
+            ImGui::TextColored(ImVec4(0.45f, 1.0f, 0.60f, 1.0f),
+                               "v%s のダウンロードが完了しました", snap.latest_version.c_str());
+            ImGui::Spacing();
+            if (ImGui::Button("再起動して更新を適用")) {
+                std::string err;
+                if (!app.Updater().LaunchUpdateAndRequestExit(hwnd, err)) {
+                    app.SetToast("更新適用エラー: " + err, 3.5f);
+                }
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("あとで")) {
+                app.Updater().DismissBanner();
+            }
+        } else if (show_manual_err) {
+            ImGui::TextColored(ImVec4(1.0f, 0.50f, 0.45f, 1.0f), "アップデートエラー: %s", snap.error_message.c_str());
+            ImGui::SameLine();
+            if (ImGui::Button("閉じる")) {
+                app.Updater().DismissBanner();
+            }
+        }
+    }
+    ImGui::End();
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar(2);
+}
+
 ScreenRect UiManager::BuildUi(AppController& app, HWND hwnd, bool is_fullscreen, bool& out_toggle_fullscreen) {
     out_toggle_fullscreen = false;
     ImGuiIO& io = ImGui::GetIO();
@@ -295,6 +398,7 @@ ScreenRect UiManager::BuildUi(AppController& app, HWND hwnd, bool is_fullscreen,
                 ImGui::MenuItem("サイドバー (ツリー)", "Tab", &s.show_sidebar);
                 ImGui::MenuItem("サムネイルバー固定", "B", &s.show_filmstrip);
                 ImGui::MenuItem("パフォーマンス HUD", "H", &s.show_hud);
+                ImGui::MenuItem("キーバインド一覧 (左端)", "K / F1", &s.show_keybind_overlay);
                 if (ImGui::BeginMenu("アイコンツールバー配置")) {
                     if (ImGui::MenuItem("上部 (Top)", nullptr, s.toolbar_pos == ToolbarPosition::Top)) s.toolbar_pos = ToolbarPosition::Top;
                     if (ImGui::MenuItem("下部 (Bottom)", nullptr, s.toolbar_pos == ToolbarPosition::Bottom)) s.toolbar_pos = ToolbarPosition::Bottom;
@@ -316,6 +420,18 @@ ScreenRect UiManager::BuildUi(AppController& app, HWND hwnd, bool is_fullscreen,
                 ImGui::MenuItem("詳細設定パネル...", "S", &s.show_settings);
                 ImGui::EndMenu();
             }
+            if (ImGui::BeginMenu("ヘルプ")) {
+                ImGui::MenuItem("キーバインド一覧 (左端表示)", "K / F1", &s.show_keybind_overlay);
+                ImGui::Separator();
+                if (ImGui::MenuItem("アップデートを確認...")) {
+                    app.Updater().CheckForUpdatesAsync(true);
+                    app.SetToast("最新バージョンを確認中...", 2.0f);
+                }
+                ImGui::MenuItem("起動時にアップデートを自動確認", nullptr, &s.auto_check_updates);
+                ImGui::Separator();
+                ImGui::TextDisabled("KomaView v%s", KOMA_APP_VERSION);
+                ImGui::EndMenu();
+            }
 
             if (app.Vfs().PageCount() > 0) {
                 char buf[160]{};
@@ -328,6 +444,16 @@ ScreenRect UiManager::BuildUi(AppController& app, HWND hwnd, bool is_fullscreen,
                 }
                 ImGui::Separator();
                 ImGui::TextUnformatted(buf);
+            }
+
+            // Right-aligned version label in the menu bar
+            char ver_lbl[48]{};
+            snprintf(ver_lbl, sizeof(ver_lbl), "v%s", KOMA_APP_VERSION);
+            float ver_w = ImGui::CalcTextSize(ver_lbl).x;
+            float right_pos = ImGui::GetWindowWidth() - ver_w - 14.0f;
+            if (right_pos > ImGui::GetCursorPosX() + 12.0f) {
+                ImGui::SetCursorPosX(right_pos);
+                ImGui::TextDisabled("%s", ver_lbl);
             }
             ImGui::EndMainMenuBar();
         }
@@ -348,8 +474,16 @@ ScreenRect UiManager::BuildUi(AppController& app, HWND hwnd, bool is_fullscreen,
         DrawFilmstripBar(app, left_w, win_h - 132.0f, win_w - left_w, 132.0f);
     }
     if (s.show_settings) {
-        DrawSettingsOverlay(app, *this);
+        DrawSettingsOverlay(app, *this, hwnd);
     }
+
+    // Left-edge keybind cheat-sheet overlay (K / F1 / ?)
+    if (s.show_keybind_overlay) {
+        DrawKeybindOverlay(app, win_w, win_h, left_w, menu_bar_h, draw_filmstrip);
+    }
+
+    // Floating auto-update notification / download progress banner
+    DrawUpdateBanner(app, hwnd, win_w, menu_bar_h, left_w);
 
     // Sleek vector-icon shortcut toolbar (positioned at Top / Bottom / Left / Right)
     toolbar_.Draw(app, hwnd, is_fullscreen, menu_bar_h, left_w, draw_filmstrip, out_toggle_fullscreen);
@@ -434,10 +568,11 @@ ScreenRect UiManager::BuildUi(AppController& app, HWND hwnd, bool is_fullscreen,
         ImGui::SetNextWindowPos(ImVec2(win_w * 0.5f, win_h * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
         ImGui::Begin("##Welcome", nullptr,
                      ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove);
-        ImGui::Text("KomaView — 高速・高安定・AI超解像 漫画ビューワー");
+        ImGui::Text("KomaView v%s — 高速・高安定・AI超解像 漫画ビューワー", KOMA_APP_VERSION);
         ImGui::Separator();
         ImGui::Text("フォルダ / PDF / ZIP / RAR / 7z（多段圧縮対応）を");
         ImGui::Text("このウィンドウにドラッグ＆ドロップしてください。");
+        ImGui::TextDisabled("ヒント: K または F1 キーで画面左端にキーバインド一覧を表示できます");
         ImGui::Spacing();
         if (ImGui::Button("書庫 / PDF / 画像を開く (O)", ImVec2(230, 34))) app.OpenFileDialog(hwnd);
         ImGui::SameLine();

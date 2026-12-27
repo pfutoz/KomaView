@@ -1,13 +1,15 @@
 #include "app/ui/ui_manager.h"
 #include "common/logger.h"
+#include "common/version.h"
 #include "common/vfs_types.h"
 
+#include <algorithm>
 #include <imgui.h>
 #include <shellapi.h>
 
 namespace koma {
 
-void DrawSettingsOverlay(AppController& app, UiManager& ui) {
+void DrawSettingsOverlay(AppController& app, UiManager& ui, HWND hwnd) {
     auto& s = app.Settings();
     auto& v = app.ViewState();
 
@@ -191,6 +193,59 @@ void DrawSettingsOverlay(AppController& app, UiManager& ui) {
         ImGui::TextWrapped("ログ出力先: %s", WideToUtf8(Logger::GetLogFilePath()).c_str());
         if (ImGui::Button("ログフォルダを開く")) {
             ShellExecuteW(nullptr, L"open", Logger::GetLogDirectory().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        }
+    }
+
+    // 7. Version & Auto-Update (Inno Setup)
+    if (ImGui::CollapsingHeader("バージョン情報・自動アップデート", ImGuiTreeNodeFlags_DefaultOpen)) {
+        auto snap = app.Updater().GetSnapshot();
+        ImGui::Text("現在のバージョン: v%s (%s)",
+                    snap.current_version.c_str(),
+                    snap.is_installed_via_inno ? "Inno Setup インストーラ版" : "ポータブル版");
+        ImGui::Checkbox("起動時に最新バージョンを自動確認する", &s.auto_check_updates);
+
+        bool busy = (snap.state == UpdateState::Checking || snap.state == UpdateState::Downloading);
+        if (busy) ImGui::BeginDisabled();
+        if (ImGui::Button("今すぐアップデートを確認")) {
+            app.Updater().CheckForUpdatesAsync(true);
+        }
+        if (busy) ImGui::EndDisabled();
+
+        if (!snap.status_message.empty()) {
+            ImVec4 col = ImVec4(0.82f, 0.88f, 0.95f, 1.0f);
+            if (snap.state == UpdateState::UpdateAvailable) col = ImVec4(0.35f, 0.88f, 1.0f, 1.0f);
+            else if (snap.state == UpdateState::ReadyToInstall || snap.state == UpdateState::UpToDate) col = ImVec4(0.45f, 1.0f, 0.60f, 1.0f);
+            else if (snap.state == UpdateState::Error) col = ImVec4(1.0f, 0.45f, 0.45f, 1.0f);
+            ImGui::TextColored(col, "%s", snap.status_message.c_str());
+        }
+
+        if (snap.state == UpdateState::UpdateAvailable) {
+            if (!snap.asset_url.empty()) {
+                if (ImGui::Button("ダウンロードして更新 (Inno Setup)")) {
+                    app.Updater().StartDownloadAsync();
+                }
+                ImGui::SameLine();
+            }
+            if (!snap.html_url.empty()) {
+                if (ImGui::Button("GitHub リリースを開く")) {
+                    ShellExecuteW(nullptr, L"open", Utf8ToWide(snap.html_url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                }
+            }
+        } else if (snap.state == UpdateState::Downloading) {
+            float frac = (snap.total_bytes > 0)
+                             ? static_cast<float>(static_cast<double>(snap.downloaded_bytes) / static_cast<double>(snap.total_bytes))
+                             : 0.0f;
+            ImGui::ProgressBar(std::clamp(frac, 0.0f, 1.0f), ImVec2(-1.0f, 0.0f));
+            if (ImGui::Button("ダウンロードをキャンセル")) {
+                app.Updater().CancelDownload();
+            }
+        } else if (snap.state == UpdateState::ReadyToInstall) {
+            if (ImGui::Button("再起動してアップデートを適用")) {
+                std::string err;
+                if (!app.Updater().LaunchUpdateAndRequestExit(hwnd, err)) {
+                    app.SetToast("更新適用エラー: " + err, 3.5f);
+                }
+            }
         }
     }
 
