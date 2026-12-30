@@ -164,6 +164,8 @@ bool AppController::OpenPath(const std::wstring& path, int initial_page) {
     if (!active_history_key_.empty() && vfs_.PageCount() > 0) {
         history_.UpdatePage(active_history_key_, current_page_, vfs_.PageCount());
     }
+    // Pull any newer positions saved by other KomaView windows before resolving resume page
+    history_.ReloadMerge();
 
     std::string err;
     if (!vfs_.OpenPath(path, err)) {
@@ -303,7 +305,7 @@ void AppController::NextPage() {
     int step = (secondary_page_ >= 0) ? 2 : 1;
     last_direction_ = 1;
     if (current_page_ + step >= total) {
-        if (settings_.auto_next_folder && OpenAdjacentContainer(+1)) {
+        if (settings_.auto_next_folder && OpenAdjacentContainer(+1, true)) {
             return;
         }
         JumpToPage(total - 1);
@@ -321,7 +323,7 @@ void AppController::PrevPage() {
     }
     last_direction_ = -1;
     if (current_page_ == 0) {
-        if (settings_.auto_next_folder && OpenAdjacentContainer(-1)) {
+        if (settings_.auto_next_folder && OpenAdjacentContainer(-1, true)) {
             return;
         }
         return;
@@ -329,8 +331,14 @@ void AppController::PrevPage() {
     JumpToPage((std::max)(0, current_page_ - step));
 }
 
-bool AppController::OpenAdjacentContainer(int delta) {
+bool AppController::OpenAdjacentContainer(int delta, bool from_page_turn) {
     if (delta == 0 || vfs_.CurrentRootPath().empty()) return false;
+
+    // Flush current container's reading position before switching
+    if (!active_history_key_.empty() && vfs_.PageCount() > 0) {
+        history_.UpdatePage(active_history_key_, current_page_, vfs_.PageCount());
+    }
+    history_.ReloadMerge();
 
     std::error_code ec;
     std::filesystem::path cur_path(vfs_.CurrentRootPath());
@@ -388,10 +396,14 @@ bool AppController::OpenAdjacentContainer(int delta) {
             settings_.last_path = next_path;
             active_history_key_ = next_path;
             bool next_is_dir = std::filesystem::is_directory(siblings[idx], ec);
-            int start_page = (step > 0) ? 0 : (vfs_.PageCount() - 1);
-            if (step > 0 && settings_.remember_page_per_file) {
+            int start_page = (step < 0 && from_page_turn) ? (vfs_.PageCount() - 1) : 0;
+            bool resumed = false;
+            // Resume saved position on forward move or explicit '[' container switch;
+            // only open at the last page when continuously paging backward past page 1.
+            if (!(step < 0 && from_page_turn) && settings_.remember_page_per_file) {
                 if (auto saved = history_.GetSavedPage(next_path)) {
                     start_page = std::clamp(*saved, 0, vfs_.PageCount() - 1);
+                    resumed = (start_page > 0);
                 }
             }
             history_.RecordOpen(next_path, next_is_dir, vfs_.PageCount(), start_page);
@@ -402,6 +414,11 @@ bool AppController::OpenAdjacentContainer(int delta) {
 
             std::string label = (step > 0 ? "次のフォルダ/書庫へ移動: " : "前のフォルダ/書庫へ移動: ") +
                                 WideToUtf8(siblings[idx].filename().wstring());
+            if (resumed) {
+                char buf[64]{};
+                snprintf(buf, sizeof(buf), " (%d/%dから再開)", start_page + 1, vfs_.PageCount());
+                label += buf;
+            }
             SetToast(label, 2.4f);
             KOMA_LOG_INFO("APP", "Moved to adjacent container: %s", WideToUtf8(next_path).c_str());
             return true;
@@ -429,6 +446,13 @@ void AppController::JumpToPage(int page_index) {
     ComputeSpreadPair();
     prefetch_.UpdateFocus(current_page_, last_direction_);
     upscaler_.SetActivePages(current_page_, secondary_page_);
+}
+
+void AppController::FlushHistoryIfDirty() {
+    if (!active_history_key_.empty() && vfs_.PageCount() > 0) {
+        history_.UpdatePage(active_history_key_, current_page_, vfs_.PageCount());
+    }
+    history_.SaveIfDirty();
 }
 
 void AppController::ToggleSpreadShift() {
@@ -676,9 +700,22 @@ void AppController::SaveSettings() {
         j["last_page"] = settings_.last_page;
 
         std::string dump = j.dump(2);
-        std::ofstream ofs(std::filesystem::path(SettingsFilePath()), std::ios::binary);
-        ofs.write(dump.data(), static_cast<std::streamsize>(dump.size()));
-        history_.Save();
+        std::filesystem::path target(SettingsFilePath());
+        std::wstring tmp_path = target.wstring() + L".tmp." + std::to_wstring(GetCurrentProcessId());
+        {
+            std::ofstream ofs(std::filesystem::path(tmp_path), std::ios::binary | std::ios::trunc);
+            if (ofs) {
+                ofs.write(dump.data(), static_cast<std::streamsize>(dump.size()));
+                ofs.flush();
+            }
+        }
+        if (!MoveFileExW(tmp_path.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            std::error_code ec;
+            std::filesystem::remove(std::filesystem::path(tmp_path), ec);
+            std::ofstream ofs(target, std::ios::binary | std::ios::trunc);
+            ofs.write(dump.data(), static_cast<std::streamsize>(dump.size()));
+        }
+        FlushHistoryIfDirty();
     } catch (const std::exception& e) {
         KOMA_LOG_WARN("APP", "Failed to save settings: %s", e.what());
     }

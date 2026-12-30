@@ -4,6 +4,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace koma {
@@ -29,7 +30,12 @@ public:
     static std::wstring NormalizePathKey(const std::wstring& path);
 
     bool Load(const std::wstring& file_path = L"");
+    // Reloads from disk and merges newer entries without discarding unsaved local updates.
+    bool ReloadMerge(const std::wstring& file_path = L"");
     bool Save(const std::wstring& file_path = L"") const;
+    // Saves only when there are unsaved changes; returns true if clean or save succeeded.
+    bool SaveIfDirty(const std::wstring& file_path = L"") const;
+    bool IsDirty() const { return dirty_; }
 
     // Records opening a file (archive/PDF) or folder, updating recent lists and position map.
     void RecordOpen(const std::wstring& path, bool is_folder, int total_pages, int page_index);
@@ -60,6 +66,14 @@ private:
     std::unordered_map<std::wstring, HistoryEntry> positions_;
     std::vector<HistoryEntry> recent_files_;
     std::vector<HistoryEntry> recent_folders_;
+
+    mutable bool dirty_ = false;
+    mutable bool clear_files_pending_ = false;
+    mutable bool clear_folders_pending_ = false;
+    mutable bool clear_positions_pending_ = false;
+    mutable std::unordered_set<std::wstring> dirty_position_keys_;
+    mutable std::vector<std::wstring> removed_file_keys_;
+    mutable std::vector<std::wstring> removed_folder_keys_;
 };
 
 } // namespace koma

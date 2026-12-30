@@ -102,7 +102,8 @@ public:
     void NextPage();
     void PrevPage();
     void JumpToPage(int page_index);
-    bool OpenAdjacentContainer(int delta);
+    bool OpenAdjacentContainer(int delta, bool from_page_turn = false);
+    void FlushHistoryIfDirty();
     void ToggleSpreadShift();
     void ResetZoom();
     void AdjustZoom(float factor);

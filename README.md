@@ -2,7 +2,7 @@
 
 Windows 向けの超高速・高安定・多段アーカイブ対応・PDF対応・DirectML AI 超解像 漫画/画像ビューワー（C++20 + DirectX 12 + Dear ImGui）。
 
-## ダウンロード (最新版 v1.3.0)
+## ダウンロード (最新版 v1.3.1)
 
 - **Windows インストーラ (推奨)**: [KomaView-Setup-x64.exe](https://github.com/pfutoz/KomaView/releases/latest/download/KomaView-Setup-x64.exe)
 - **ポータブル版 (解凍して即起動)**: [KomaView-Portable-x64.zip](https://github.com/pfutoz/KomaView/releases/latest/download/KomaView-Portable-x64.zip)

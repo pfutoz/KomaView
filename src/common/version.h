@@ -3,7 +3,7 @@
 #include <string>
 
 #ifndef KOMA_APP_VERSION
-#define KOMA_APP_VERSION "1.3.0"
+#define KOMA_APP_VERSION "1.3.1"
 #endif
 
 #ifndef KOMA_GITHUB_OWNER

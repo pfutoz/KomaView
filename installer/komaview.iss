@@ -2,7 +2,7 @@
 ; Generates KomaView-Setup-x64.exe for easy deployment to main PC, sub-PCs, and laptops.
 
 #define MyAppName "KomaView"
-#define MyAppVersion "1.3.0"
+#define MyAppVersion "1.3.1"
 #define MyAppPublisher "KomaView"
 #define MyAppExeName "KomaView.exe"
 

@@ -276,6 +276,23 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
             }
             return 0;
 
+        case WM_ACTIVATEAPP:
+            // Save reading position only when leaving the app AND there are unsaved page changes (zero writes while reading)
+            if (wparam == FALSE && st && st->app) {
+                st->app->FlushHistoryIfDirty();
+            }
+            return 0;
+
+        case WM_QUERYENDSESSION:
+            return TRUE;
+
+        case WM_ENDSESSION:
+            if (wparam == TRUE && st && st->app) {
+                st->app->CaptureWindowPlacement(hwnd);
+                st->app->SaveSettings();
+            }
+            return 0;
+
         case WM_CLOSE:
             if (st && st->app) {
                 st->app->CaptureWindowPlacement(hwnd);
@@ -385,7 +402,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     if (argv) LocalFree(argv);
 
     if (!opened_from_cli && !app.Settings().last_path.empty() && std::filesystem::exists(app.Settings().last_path, fs_ec)) {
-        app.OpenPath(app.Settings().last_path, app.Settings().last_page);
+        // Prefer per-file saved position from history.json when enabled so stale settings.last_page never overwrites it
+        const bool has_history_pos = app.Settings().remember_page_per_file &&
+                                     app.History().GetSavedPage(app.Settings().last_path).has_value();
+        app.OpenPath(app.Settings().last_path, has_history_pos ? -1 : app.Settings().last_page);
     }
 
     const float clear_color[4] = {0.06f, 0.065f, 0.075f, 1.0f};
